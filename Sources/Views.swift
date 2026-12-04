@@ -12,18 +12,25 @@ struct PanelContent: View {
     @ObservedObject var state: AppState
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 10) {
-                switch state.settings.tab {
-                case .todo: TodoTab(state: state)
-                case .notes: NotesTab(state: state)
-                case .downloads: DownloadsTab(state: state)
-                case .shelf: ShelfTab(state: state)
-                case .passwords: PasswordsTab(state: state)
-                case .clipboard: MaccyClipboardList(state: state)
+        ScrollViewReader { proxy in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 10) {
+                    switch state.settings.tab {
+                    case .todo: TodoTab(state: state)
+                    case .notes: NotesTab(state: state)
+                    case .downloads: DownloadsTab(state: state)
+                    case .shelf: ShelfTab(state: state)
+                    case .passwords: PasswordsTab(state: state)
+                    case .clipboard: MaccyClipboardList(state: state)
+                    }
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .onChange(of: state.ui.noteEditingID) { id in
+                // 进入笔记编辑态:把这张笔记滚到内容区顶部,往下写时不至于写出可视区
+                guard let id else { return }
+                withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo(id, anchor: .top) }
+            }
         }
     }
 }
@@ -305,7 +312,7 @@ struct TodoTab: View {
     }
 }
 
-// MARK: - 笔记(渲染证据:"N 张" + 新建胶囊 / 标题+摘要+时间卡片)
+// MARK: - 笔记(点卡片就地展开编辑;悬停 / 右键:复制全文、编辑、删除)
 
 struct NotesTab: View {
     @ObservedObject var state: AppState
@@ -316,20 +323,7 @@ struct NotesTab: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             CountRow(title: "\(store.notes.count) 张") {
-                PillButton(title: "＋ 新建") { state.ui.notesAdding.toggle() }
-            }
-
-            if state.ui.notesAdding {
-                HStack(spacing: 8) {
-                    TextField("回车保存,首行为标题", text: state.uiBind(\.notesDraft))
-                        .font(.app(13)).onSubmit(addNote)
-                    Button(action: addNote) {
-                        AppIcon("arrowUp", 18).foregroundStyle(theme.accent)
-                    }
-                    .buttonStyle(.plain)
-                }
-                .padding(.horizontal, 12).padding(.vertical, 8)
-                .background(RoundedRectangle(cornerRadius: 12).fill(theme.card))
+                PillButton(title: "＋ 新建") { beginNewNote() }
             }
 
             if store.notes.isEmpty {
@@ -337,49 +331,529 @@ struct NotesTab: View {
                     .frame(maxWidth: .infinity).padding(.vertical, 18)
             }
             ForEach(store.notes) { note in
-                let hovering = state.ui.notesHover[note.id] ?? false
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(note.text.split(whereSeparator: \.isNewline).first.map(String.init) ?? note.text)
-                        .font(.app(13, weight: .semibold)).foregroundStyle(theme.text).lineLimit(1)
-                    let body = note.text.split(whereSeparator: \.isNewline).dropFirst().joined(separator: " ")
-                    if !body.isEmpty {
-                        Text(body).font(.app(11)).foregroundStyle(theme.text2).lineLimit(1)
-                    }
-                    HStack {
-                        Text(note.createdAt.formatted(.relative(presentation: .named)))
+                if state.ui.noteEditingID == note.id {
+                    noteEditor(note)
+                } else {
+                    noteCard(note)
+                }
+            }
+        }
+        .onAppear { installKeyMonitor() }
+        .onDisappear {
+            removeKeyMonitor()
+            // 离开笔记页即收掉编辑态(新建后没写字的空笔记顺手移除);
+            // 延后一拍再改状态,避开视图更新期
+            DispatchQueue.main.async { Self.closeEditor() }
+        }
+    }
+
+    // MARK: 卡片(只读预览。整张卡是按钮:nonactivating 面板上 onTapGesture 首点会被吞)
+
+    @ViewBuilder
+    private func noteCard(_ note: Note) -> some View {
+        let hovering = state.ui.notesHover[note.id] ?? false
+        let copied = state.ui.notesCopiedID == note.id
+        Button {
+            Self.openEditor(note.id)
+        } label: {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(note.title)
+                    .font(.app(13, weight: .semibold)).foregroundStyle(theme.text)
+                    .lineLimit(note.body.isEmpty ? 3 : 1)
+                if !note.body.isEmpty {
+                    Text(note.body).font(.app(11)).foregroundStyle(theme.text2).lineLimit(2)
+                }
+                // 底行:左边时间 / 「已复制」;右边给悬停操作钮常驻占位(钮在 overlay 层,不压文字)
+                HStack(spacing: 3) {
+                    if copied {
+                        AppIcon("check", 10).foregroundStyle(theme.accent)
+                        Text("已复制").font(.app(10, weight: .medium)).foregroundStyle(theme.accent)
+                    } else {
+                        Text((note.updatedAt ?? note.createdAt).formatted(.relative(presentation: .named)))
                             .font(.app(10)).foregroundStyle(theme.text3)
-                        Spacer()
-                        // 渲染证据:卡片上不常显删除按钮,悬停才出现
-                        if hovering {
-                            Button { store.notes.removeAll { $0.id == note.id } } label: {
-                                AppIcon("x", 9).foregroundStyle(theme.text3.opacity(0.7))
-                            }
-                            .buttonStyle(.plain)
-                        }
                     }
+                    Spacer(minLength: 0)
                 }
-                .padding(12)
-                .background(RoundedRectangle(cornerRadius: 14).fill(theme.card))
-                .contentShape(Rectangle())
-                .onHover { state.ui.notesHover[note.id] = $0 }
-                .contextMenu {
-                    Button("删除笔记", role: .destructive) {
-                        let title = note.text.split(whereSeparator: \.isNewline).first.map(String.init) ?? note.text
-                        state.ui.deleteRequest = DeleteRequest(kind: "笔记", title: title) {
-                            store.notes.removeAll { $0.id == note.id }
-                        }
-                    }
+                .frame(height: 18)
+            }
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(RoundedRectangle(cornerRadius: 14).fill(theme.card))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .overlay(alignment: .bottomTrailing) {
+            HStack(spacing: 2) {
+                hoverButton("copy", "复制全文(悬停时按 ⌘C 亦可)") { Self.copy(note) }
+                hoverButton("pencil", "编辑") { Self.openEditor(note.id) }
+                hoverButton("trash", "删除") { requestDelete(note) }
+            }
+            .padding(12)
+            .opacity(hovering ? 1 : 0)
+            .allowsHitTesting(hovering)
+        }
+        .onHover { state.ui.notesHover[note.id] = $0 }
+        .help("点击展开编辑 · 悬停时按 ⌘C 复制全文(需先点过面板)")
+        .contextMenu {
+            Button("复制全文") { Self.copy(note) }
+            Button("编辑") { Self.openEditor(note.id) }
+            Divider()
+            Button("删除笔记", role: .destructive) { requestDelete(note) }
+        }
+        .id(note.id)
+    }
+
+    // MARK: 编辑态(整张卡换成编辑器:可选中文字、⌘C 拷贝选区,改动自动保存)
+
+    private func noteEditor(_ note: Note) -> some View {
+        let font = NSFont.systemFont(ofSize: 13 * UIState.uiScale)
+        let copied = state.ui.notesCopiedID == note.id
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 10) {
+                Text("改动自动保存").font(.app(10)).foregroundStyle(theme.text3)
+                Spacer(minLength: 0)
+                ActionLink(title: copied ? "已复制" : "复制全文", color: copied ? theme.text : theme.accent) {
+                    Self.copy(note)
                 }
+                Button { Self.closeEditor() } label: {
+                    Text("完成").font(.app(11, weight: .semibold)).foregroundStyle(.white)
+                        .padding(.horizontal, 11).padding(.vertical, 3)
+                        .background(Capsule().fill(LinearGradient(colors: [theme.accent, theme.accent2],
+                                                                  startPoint: .leading, endPoint: .trailing)))
+                }
+                .buttonStyle(.plain)
+                .help("收起编辑器(Esc / ⌘⏎)")
+            }
+            ZStack(alignment: .topLeading) {
+                NoteEditor(
+                    text: Binding(
+                        get: { store.notes.first { $0.id == note.id }?.text ?? "" },
+                        set: { store.update(note.id, text: $0) }
+                    ),
+                    font: font,
+                    textColor: NSColor(theme.text),
+                    maxHeight: max(120, CGFloat(state.settings.panelHeight) * 0.5),
+                    onDone: { Self.closeEditor() },
+                    onCopy: { state.clipboard.suppressNextPoll() },
+                    onCopyFallback: { Self.copyHovered() }
+                )
+                if note.text.isEmpty {
+                    Text("首行为标题,回车换行;写完按 Esc 或 ⌘⏎")
+                        .font(.app(13)).foregroundStyle(theme.text3)
+                        .padding(.leading, NoteEditor.inset.width)
+                        .padding(.top, NoteEditor.inset.height)
+                        .allowsHitTesting(false)
+                }
+            }
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 14).fill(theme.card))
+        .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(theme.accent.opacity(0.55), lineWidth: 1))
+        .id(note.id)
+    }
+
+    private func hoverButton(_ symbol: String, _ tip: String,
+                             action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            AppIcon(symbol, 10).foregroundStyle(theme.text2)
+                .padding(4)
+                .background(Circle().fill(theme.bg.opacity(0.92)))
+        }
+        .buttonStyle(.plain)
+        .help(tip)
+    }
+
+    // MARK: 动作
+
+    private func beginNewNote() {
+        // 已有一张空笔记在编辑态 → 不再叠一张
+        if let id = state.ui.noteEditingID,
+           let current = store.notes.first(where: { $0.id == id }), current.isBlank { return }
+        Self.closeEditor()
+        let note = Note(text: "")
+        store.notes.insert(note, at: 0)
+        state.ui.noteEditingID = note.id
+    }
+
+    private static func openEditor(_ id: UUID) {
+        closeEditor()   // 换一张编辑时,上一张若是没写字的空笔记顺手移除
+        AppState.shared.ui.noteEditingID = id
+    }
+
+    private static func closeEditor() {
+        let app = AppState.shared
+        guard let id = app.ui.noteEditingID else { return }
+        app.ui.noteEditingID = nil
+        if let note = app.notes.notes.first(where: { $0.id == id }), note.isBlank {
+            app.notes.remove(id)
+        }
+    }
+
+    /// 复制全文到系统剪贴板 + 1.5s 的「已复制」反馈(不进剪贴板历史,见 AppState.copyPrivately)
+    private static func copy(_ note: Note) {
+        let app = AppState.shared
+        app.copyPrivately(note.text.trimmingCharacters(in: .whitespacesAndNewlines))
+        app.ui.notesCopiedID = note.id
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+            if AppState.shared.ui.notesCopiedID == note.id { AppState.shared.ui.notesCopiedID = nil }
+        }
+    }
+
+    /// 焦点在编辑器里、但没有选区,而鼠标正悬停在别的卡片上:⌘C 复制那张笔记(卡片提示写的就是「悬停时按 ⌘C 复制全文」)。
+    /// 返回是否处理了;没处理则编辑器照常拷贝选区
+    private static func copyHovered() -> Bool {
+        let app = AppState.shared
+        guard let target = app.notes.notes.first(where: { app.ui.notesHover[$0.id] == true }),
+              target.id != app.ui.noteEditingID else { return false }
+        copy(target)
+        return true
+    }
+
+    private func requestDelete(_ note: Note) {
+        state.ui.deleteRequest = DeleteRequest(kind: "笔记", title: note.title) {
+            store.remove(note.id)
+        }
+    }
+
+    // MARK: 键盘(焦点不在文本控件时,⌘C = 拷贝悬停的那张笔记全文)
+
+    private func installKeyMonitor() {
+        guard state.ui.noteKeyMonitor == nil else { return }
+        state.ui.noteKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { ev in
+            let app = AppState.shared
+            guard app.settings.tab == .notes, ev.keyCode == 8,
+                  ev.modifierFlags.intersection([.command, .option, .control]) == .command else { return ev }
+            // 编辑器 / 输入框里 ⌘C 照常拷贝选区(走主菜单「拷贝」),不接管
+            if NSApp.keyWindow?.firstResponder is NSTextView { return ev }
+            guard let target = app.notes.notes.first(where: { app.ui.notesHover[$0.id] == true }) else {
+                return ev
+            }
+            Self.copy(target)
+            return nil
+        }
+    }
+
+    private func removeKeyMonitor() {
+        if let m = state.ui.noteKeyMonitor {
+            NSEvent.removeMonitor(m)
+            state.ui.noteKeyMonitor = nil
+        }
+    }
+}
+
+// MARK: - 笔记编辑器(NSTextView:随内容长高,超过 maxHeight 后内部滚动)
+
+/// 不用 SwiftUI TextEditor:它高度固定(不随内容长高),放进外层 ScrollView 里一行字也占一大块;
+/// 而且 Esc / ⌘⏎ 收尾、拷贝后不进剪贴板历史,都要拿到 NSTextView 本体。
+struct NoteEditor: NSViewRepresentable {
+    @Binding var text: String
+    var font: NSFont
+    var textColor: NSColor
+    var maxHeight: CGFloat
+    var onDone: () -> Void
+    var onCopy: () -> Void
+    /// 编辑器里没有选区时按了拷贝:先问这里要不要接管(悬停在别的卡片上 = 复制那张全文)
+    var onCopyFallback: (() -> Bool)?
+
+    /// 文字四周留白(占位文案按同一值对齐);行内缩进归零,文字紧贴左缘
+    static let inset = NSSize(width: 5, height: 8)
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    func makeNSView(context: Context) -> NSScrollView {
+        // 初始画得足够宽:首版排版行数很少、高度很小,挂进滚动视图后只会长高不会缩高
+        // (缩高会触发 AppKit 平移文档原点,见 normalizeScrollGeometry)
+        let tv = NoteTextView(frame: NSRect(x: 0, y: 0, width: 4000, height: 40))
+        tv.isRichText = false
+        tv.importsGraphics = false
+        tv.usesFontPanel = false
+        tv.drawsBackground = false
+        tv.focusRingType = .none
+        tv.allowsUndo = true
+        // 纯文本:关掉智能引号 / 文本替换 / 拼写订正,连接串和口令不能被系统"好心"改字
+        tv.isContinuousSpellCheckingEnabled = false
+        tv.isGrammarCheckingEnabled = false
+        tv.isAutomaticQuoteSubstitutionEnabled = false
+        tv.isAutomaticDashSubstitutionEnabled = false
+        tv.isAutomaticTextReplacementEnabled = false
+        tv.isAutomaticLinkDetectionEnabled = false
+        tv.isAutomaticSpellingCorrectionEnabled = false
+        // 纵向随内容长高(文档视图高度 = 排版高度),横向跟随滚动视图宽度
+        tv.isVerticallyResizable = true
+        tv.isHorizontallyResizable = false
+        tv.autoresizingMask = [.width]
+        tv.minSize = NSSize(width: 0, height: 0)
+        tv.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
+        tv.textContainer?.containerSize = NSSize(width: 0, height: CGFloat.greatestFiniteMagnitude)
+        tv.textContainer?.widthTracksTextView = true
+        tv.textContainer?.lineFragmentPadding = 0
+        tv.textContainerInset = Self.inset
+        tv.delegate = context.coordinator
+        tv.menu = Self.editorMenu()
+        tv.string = text
+        applyStyle(to: tv)
+
+        let scroll = NSScrollView()
+        scroll.drawsBackground = false
+        scroll.borderType = .noBorder
+        scroll.hasVerticalScroller = true
+        scroll.hasHorizontalScroller = false
+        scroll.autohidesScrollers = true
+        // 不做橡皮筋回弹:滚到顶/底后滚轮事件才会交给外层列表,而不是被内层吃掉
+        scroll.verticalScrollElasticity = .none
+        scroll.horizontalScrollElasticity = .none
+        scroll.documentView = tv
+        // 挂进滚动视图时 AppKit 会把文档视图的 minSize 设成可视区大小,内容变短时就缩不回去;
+        // 这里先撤掉(可视区之后每次变尺寸它还会再设,由 fitHeightToContent 兜底)
+        tv.minSize = NSSize(width: 0, height: 0)
+        return scroll
+    }
+
+    func updateNSView(_ scroll: NSScrollView, context: Context) {
+        guard let tv = scroll.documentView as? NoteTextView else { return }
+        context.coordinator.parent = self
+        tv.onDone = onDone
+        tv.onCopy = onCopy
+        tv.onCopyFallback = onCopyFallback
+        // 面板拖宽/拖窄后字号变了 → 重设字体(顺带更新输入属性)
+        if tv.font?.pointSize != font.pointSize { applyStyle(to: tv) }
+        if tv.string != text {
+            // 外部改动才会走到(正常编辑时文字都由本编辑器写回 store);保住光标/选区
+            let sel = tv.selectedRange()
+            let len = (text as NSString).length
+            let location = min(sel.location, len)
+            tv.string = text
+            tv.setSelectedRange(NSRange(location: location, length: min(sel.length, len - location)))
+        }
+        tv.fitHeightToContent()
+        tv.normalizeScrollGeometry()
+        // sizeThatFits 是按 SwiftUI 给的「提案宽度」量的;落位后实际宽度不同、或实际排版比给的
+        // 高度还高(又没到上限)时,请 SwiftUI 重量一次(同一数值只提醒一次,免得来回触发布局)
+        let actualWidth = scroll.bounds.width
+        let tooShort = tv.frame.height > scroll.bounds.height + 0.5 && tv.frame.height < maxHeight
+        let widthDiffers = actualWidth > 20 && abs(context.coordinator.measuredWidth - actualWidth) > 0.5
+        if widthDiffers || tooShort {
+            let key = tooShort ? tv.frame.height : actualWidth
+            if !context.coordinator.remeasured.contains(key) {
+                context.coordinator.remeasured.append(key)
+                scroll.invalidateIntrinsicContentSize()
             }
         }
     }
 
-    private func addNote() {
-        let text = state.ui.notesDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { return }
-        store.notes.insert(Note(text: text), at: 0)
-        state.ui.notesDraft = ""
-        state.ui.notesAdding = false
+    private func applyStyle(to tv: NSTextView) {
+        tv.font = font
+        tv.textColor = textColor
+        tv.insertionPointColor = textColor
+        tv.typingAttributes = [.font: font, .foregroundColor: textColor]
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSScrollView, context: Context) -> CGSize? {
+        let width = proposal.width ?? nsView.bounds.width
+        guard width > 20 else { return nil }
+        context.coordinator.measuredWidth = width
+        let content = Self.contentHeight(text: text, font: font, width: width)
+        return CGSize(width: width,
+                      height: min(max(content, Self.minHeight(font: font)), maxHeight))
+    }
+
+    /// 量高用的独立排版管线(与真实 NSTextView 同一排版引擎、同一宽度/字号/边距 → 换行一致)
+    private static let measurer: (storage: NSTextStorage, layout: NSLayoutManager,
+                                  container: NSTextContainer) = {
+        let storage = NSTextStorage()
+        let layout = NSLayoutManager()
+        let container = NSTextContainer(size: NSSize(width: 100, height: CGFloat.greatestFiniteMagnitude))
+        container.lineFragmentPadding = 0
+        storage.addLayoutManager(layout)
+        layout.addTextContainer(container)
+        return (storage, layout, container)
+    }()
+
+    static func contentHeight(text: String, font: NSFont, width: CGFloat) -> CGFloat {
+        let m = measurer
+        m.storage.setAttributedString(NSAttributedString(string: text, attributes: [.font: font]))
+        m.container.size = NSSize(width: max(10, width - inset.width * 2), height: CGFloat.greatestFiniteMagnitude)
+        m.layout.ensureLayout(for: m.container)
+        // 空文本 / 末尾是换行时,光标所在的最后一行是"额外行片段",不在 usedRect 里
+        let height = m.layout.usedRect(for: m.container).height + m.layout.extraLineFragmentRect.height
+        return ceil(height) + inset.height * 2 + 2   // +2:取整余量,免得底边被裁掉 1px
+    }
+
+    private static func minHeight(font: NSFont) -> CGFloat {
+        ceil(font.boundingRectForFont.height) + inset.height * 2 + 2
+    }
+
+    /// 编辑器内右键菜单(菜单项不带快捷键:⌘C/⌘V/⌘Z 走主菜单「编辑」,避免两处抢同一按键)
+    private static func editorMenu() -> NSMenu {
+        let menu = NSMenu()
+        // undo:/redo: 不在 NSTextView 的公开 Swift 接口里(运行时它响应这两个选择器),只能写字符串
+        menu.addItem(withTitle: "撤销", action: Selector(("undo:")), keyEquivalent: "")
+        menu.addItem(withTitle: "重做", action: Selector(("redo:")), keyEquivalent: "")
+        menu.addItem(.separator())
+        menu.addItem(withTitle: "剪切", action: #selector(NSText.cut(_:)), keyEquivalent: "")
+        menu.addItem(withTitle: "拷贝", action: #selector(NSText.copy(_:)), keyEquivalent: "")
+        menu.addItem(withTitle: "粘贴", action: #selector(NSText.paste(_:)), keyEquivalent: "")
+        menu.addItem(withTitle: "全选", action: #selector(NSText.selectAll(_:)), keyEquivalent: "")
+        return menu
+    }
+
+    final class Coordinator: NSObject, NSTextViewDelegate {
+        var parent: NoteEditor
+        var measuredWidth: CGFloat = 0   // 最近一次 sizeThatFits 用的宽度
+        var remeasured: [CGFloat] = []   // 已提醒 SwiftUI 重量过的宽度/高度,防来回触发
+        init(_ parent: NoteEditor) { self.parent = parent }
+
+        func textDidChange(_ notification: Notification) {
+            guard let tv = notification.object as? NSTextView else { return }
+            parent.text = tv.string   // 自动保存:每次改动直接写回 store(落盘)
+        }
+    }
+
+    /// 排版是惰性的(视图在可视区外时不会重排),isVerticallyResizable 的自动贴高也不总触发:
+    /// 宽度变化、内容变化后主动把自身高度贴合排版结果,否则内层滚动范围会停在旧值。
+    ///
+    /// didChangeText 是在 AppKit 编辑事务中途被调的,编辑触发的贴高一律挪到下一个事件轮再做,不在事务里排版、改尺寸。
+    ///
+    /// 撤销粒度:AppKit 默认把一次编辑里连续打的字并成一步(中间停顿、按回车都不拆,⌘Z 一下全没),
+    /// 所以在「回车」「停顿 ≥ undoPause 秒再打」「另起一个词」时主动断开,让 ⌘Z 一步一步来。
+    final class NoteTextView: NSTextView {
+        var onDone: (() -> Void)?
+        var onCopy: (() -> Void)?
+        var onCopyFallback: (() -> Bool)?
+        private var fittedWidth: CGFloat = -1
+        private var fitting = false
+        private var normalizing = false
+        private var fitScheduled = false
+        private var lastTypingAt: TimeInterval = 0
+
+        /// 停顿超过这个秒数再打字,撤销另起一步
+        static let undoPause: TimeInterval = 2
+
+        /// 这个按键会不会往文本里打字(字母 / 数字 / 标点 / 空格 / 回车,含 ⌥ 组合键)
+        static func isTypingKey(_ event: NSEvent) -> Bool {
+            if !event.modifierFlags.intersection([.command, .control]).isEmpty { return false }
+            guard let scalar = event.characters?.unicodeScalars.first else { return false }
+            // 方向键、翻页、功能键这类控制键的「字符」落在私有区 U+F700…U+F8FF
+            return !(0xF700...0xF8FF).contains(scalar.value)
+        }
+
+        /// 这一键是否另起一步撤销:回车另起一行;光标前是行首或空白 = 另起一个词(⌘Z 按词回退)
+        static func startsNewStep(_ event: NSEvent, in textView: NSTextView) -> Bool {
+            if event.keyCode == 36 { return true }
+            let text = textView.string as NSString
+            let i = textView.selectedRange().location
+            guard i > 0, let before = UnicodeScalar(text.character(at: i - 1)) else { return true }
+            return CharacterSet.whitespacesAndNewlines.contains(before)
+        }
+
+        /// 下一个事件轮再贴高 + 归位(多次触发只排一次)
+        func scheduleFit() {
+            guard !fitScheduled else { return }
+            fitScheduled = true
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.fitScheduled = false
+                self.fitHeightToContent()
+                self.normalizeScrollGeometry()
+            }
+        }
+
+        func fitHeightToContent() {
+            guard !fitting, let lm = layoutManager, let tc = textContainer else { return }
+            fitting = true
+            defer { fitting = false }
+            // 容器宽度先手动对齐当前 frame(widthTracksTextView 要到下一轮才跟上,否则按旧宽度量)
+            let textWidth = max(1, frame.width - textContainerInset.width * 2)
+            if abs(tc.size.width - textWidth) > 0.5 {
+                tc.size = NSSize(width: textWidth, height: CGFloat.greatestFiniteMagnitude)
+            }
+            lm.ensureLayout(for: tc)
+            let needed = ceil(lm.usedRect(for: tc).height + lm.extraLineFragmentRect.height)
+                + textContainerInset.height * 2
+            guard abs(frame.height - needed) > 0.5 else { return }
+            if minSize.height > needed { minSize = NSSize(width: minSize.width, height: 0) }
+            setFrameSize(NSSize(width: frame.width, height: needed))
+        }
+
+        /// 实测:AppKit 在「已滚到底的文档视图缩高」时会把文档原点一起平移(clip 与文档同时挪),
+        /// 之后滚动坐标整体错位(出现大段空白 / 滚不到底)。每次尺寸或排版变化后归位:
+        /// 文档原点回 (0,0),滚动位置钳回 [0, 文档高 − 可视高]
+        func normalizeScrollGeometry() {
+            guard !normalizing else { return }
+            normalizing = true
+            defer { normalizing = false }
+            if frame.origin != .zero { setFrameOrigin(.zero) }
+            guard let scroll = enclosingScrollView else { return }
+            let clip = scroll.contentView
+            let maxY = max(0, frame.height - clip.bounds.height)
+            let y = min(max(0, clip.bounds.origin.y), maxY)
+            if abs(y - clip.bounds.origin.y) > 0.5 {
+                clip.scroll(to: NSPoint(x: 0, y: y))
+                scroll.reflectScrolledClipView(clip)
+            }
+        }
+
+        override func setFrameSize(_ newSize: NSSize) {
+            let widthChanged = abs(newSize.width - fittedWidth) > 0.5
+            super.setFrameSize(newSize)
+            // 挂进滚动视图 / 出现滚动条 / 面板拖宽拖窄:宽度变了,按新宽度重量
+            // (这里是 AppKit 自己在调整文档视图时调进来的,同样不在事务里同步排版)
+            if widthChanged {
+                fittedWidth = newSize.width
+                scheduleFit()
+            }
+        }
+
+        override func didChangeText() {
+            super.didChangeText()
+            scheduleFit()
+        }
+
+        override func viewDidMoveToSuperview() {
+            super.viewDidMoveToSuperview()
+            scheduleFit()
+        }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            // 进入编辑态即聚焦,直接可打字(等挂到窗口后的下一轮 runloop)
+            if window != nil {
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, let window = self.window else { return }
+                    window.makeFirstResponder(self)
+                }
+            }
+        }
+
+        override func keyDown(with event: NSEvent) {
+            // 输入法组字中的 Esc / 回车归输入法(取消 / 上屏),不能抢
+            if !hasMarkedText() {
+                if event.keyCode == 53 { onDone?(); return }                                       // Esc
+                if event.keyCode == 36, event.modifierFlags.contains(.command) { onDone?(); return }   // ⌘⏎
+            }
+            // 撤销拆步(组字中不拆:输入法的中间态不进撤销栈,拆了也没意义)
+            if Self.isTypingKey(event) {
+                if !hasMarkedText(),
+                   Self.startsNewStep(event, in: self) || event.timestamp - lastTypingAt > Self.undoPause {
+                    breakUndoCoalescing()
+                }
+                lastTypingAt = event.timestamp
+            }
+            super.keyDown(with: event)
+        }
+
+        override func copy(_ sender: Any?) {
+            // 没有选区、鼠标悬停在别的卡片上:⌘C 复制那张笔记的全文;否则照常拷贝选区
+            if selectedRange().length == 0, let fallback = onCopyFallback, fallback() { return }
+            super.copy(sender)
+            onCopy?()
+        }
+
+        override func cut(_ sender: Any?) {
+            super.cut(sender)
+            onCopy?()
+        }
     }
 }
 

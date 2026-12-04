@@ -146,8 +146,25 @@ function hotkeyAccelerator(spec) {
   return parts.join('+');
 }
 
+// MARK: - 笔记文本(首行为标题;与 macOS 版 Note.title / body 同规则)
+
+/** 卡片显示用的标题 / 正文摘要:首个非空行当标题,其后的非空行作正文(空行不显示) */
+function splitNoteText(text) {
+  const lines = String(text || '').split(/\r\n|\n|\r/);
+  const first = lines.findIndex((l) => l.trim() !== '');
+  if (first < 0) return { title: '', body: '' };
+  return { title: lines[first], body: lines.slice(first + 1).filter((l) => l.trim() !== '').join('\n') };
+}
+
+/** 新建后没写任何字的空笔记 */
+function noteIsBlank(text) {
+  return String(text || '').trim() === '';
+}
+
 module.exports = {
   localDateStr,
+  splitNoteText,
+  noteIsBlank,
   addDaysISO,
   dueDateForPreset,
   dueBucket,

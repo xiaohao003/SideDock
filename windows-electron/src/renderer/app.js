@@ -10,7 +10,9 @@ let music = null;      // SMTC 快照
 const UI = {
   settingsOpen: false,
   todoDraft: '', todoPreset: 1, todoFilter: 1,
-  notesAdding: false, notesDraft: '',
+  notesEditingId: null,   // 就地编辑中的笔记 id(null = 没在编辑)
+  notesCopied: null,      // { id, until } 卡片上的「已复制」反馈
+  notesHoverId: null,     // 鼠标悬停的卡片(悬停时按 Ctrl+C 复制全文)
   vaultAdding: false, vaultSite: '', vaultAccount: '', vaultPhone: '', vaultPassword: '',
   vaultReveal: null,      // { id, text, until }
   vaultEditFor: null, vaultEditPw: '',
@@ -64,6 +66,20 @@ function relTime(iso) {
   if (secs < 7 * 86400) return `${Math.floor(secs / 86400)} 天前`;
   const p = (n) => String(n).padStart(2, '0');
   return `${p(t.getMonth() + 1)}月${p(t.getDate())}日`;
+}
+/** 卡片显示用的标题 / 正文摘要:首个非空行作标题,其后的非空行作正文(与 logic.js 同规则) */
+function splitNoteText(text) {
+  const lines = String(text || '').split(/\r\n|\n|\r/);
+  const first = lines.findIndex((l) => l.trim() !== '');
+  if (first < 0) return { title: '', body: '' };
+  return { title: lines[first], body: lines.slice(first + 1).filter((l) => l.trim() !== '').join('\n') };
+}
+function noteIsBlank(text) {
+  return String(text || '').trim() === '';
+}
+/** 当前界面缩放倍率(#shell 的 zoom;把视口坐标换算回页面坐标时用) */
+function currentZoom() {
+  return parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--ui-zoom')) || 1;
 }
 function formatBytes(bytes) {
   const UNITS = ['B', 'KB', 'MB', 'GB', 'TB', 'PB'];
@@ -256,6 +272,9 @@ function searchCapsule(placeholder, value, onInput, onClear) {
 
 function buildView() {
   if (!S) return;
+  // 离开笔记页 / 进设置:先收起编辑器(整页重建会把它卸掉;空笔记也在这里清掉)
+  if (UI.notesEditingId !== null && (UI.settingsOpen || S.settings.tab !== 'Notes')) closeNoteEditor();
+  closeNoteMenu();
   $view.innerHTML = '';
   if (UI.settingsOpen) { buildSettings(); return; }
   switch (S.settings.tab) {
@@ -406,89 +425,266 @@ function updateTodo() {
   }
 }
 
-// MARK: - 笔记
+// MARK: - 笔记(点卡片就地展开编辑;悬停 / 右键:复制全文、编辑、删除)
 
 let notesCountBox = null;
-let notesFormBox = null;
 let notesListBox = null;
+let notesEditor = null;   // 编辑器卡片:编辑期间留在列表原位,updateNotes 不重建它(保住焦点、光标和撤销栈)
+let notesMenu = null;     // 右键菜单浮层
 
 function buildNotes() {
   $view.innerHTML = '';
   const strip = topStrip('', `<span class="grad-btn" id="notes-add">＋ 新建</span>`);
   notesCountBox = strip.querySelector('.count-text');
-  strip.querySelector('#notes-add').addEventListener('click', () => {
-    UI.notesAdding = !UI.notesAdding;
-    renderNotesForm();
-  });
+  strip.querySelector('#notes-add').addEventListener('click', newNote);
   $view.appendChild(strip);
-  notesFormBox = el('<div></div>');
-  $view.appendChild(notesFormBox);
   notesListBox = el('<div class="list"></div>');
+  notesListBox.addEventListener('mouseover', (e) => {
+    const card = e.target.closest ? e.target.closest('.note-card') : null;
+    UI.notesHoverId = card ? card.dataset.id : null;
+  });
+  notesListBox.addEventListener('mouseleave', () => { UI.notesHoverId = null; });
   $view.appendChild(notesListBox);
-  renderNotesForm();
   updateNotes();
 }
 
-function renderNotesForm() {
-  notesFormBox.innerHTML = '';
-  if (!UI.notesAdding) return;
-  const form = el(`<div class="card notes-form">
-    <input class="text-input" placeholder="回车保存,首行为标题" />
-    <span class="notes-save">${Icon('arrowUp', 20)}</span>
+/** 列表里的一张卡片(不在编辑态的那张) */
+function noteCard(note) {
+  const { title, body } = splitNoteText(note.text);
+  const copied = !!UI.notesCopied && UI.notesCopied.id === note.id && Date.now() < UI.notesCopied.until;
+  const card = el(`<div class="note-card${body ? '' : ' no-body'}${copied ? ' copied' : ''}" title="点击展开编辑 · 悬停时按 Ctrl+C 复制全文(需先点过窗口)">
+    <div class="note-title"></div>
+    ${body ? '<div class="note-body"></div>' : ''}
+    <div class="note-time">${copied ? `${Icon('check', 10)}<span>已复制</span>` : relTime(note.updated_at || note.created_at)}</div>
+    <span class="note-acts">
+      <span class="note-act" data-a="copy" title="复制全文">${Icon('copy', 11)}</span>
+      <span class="note-act" data-a="edit" title="编辑">${Icon('pencil', 11)}</span>
+      <span class="note-act" data-a="del" title="删除">${Icon('trash', 11)}</span>
+    </span>
   </div>`);
-  const input = form.querySelector('input');
-  input.value = UI.notesDraft;
-  input.addEventListener('input', () => { UI.notesDraft = input.value; });
-  const submit = () => {
-    const text = UI.notesDraft.trim();
-    if (!text) return;
-    api.addNote(text).then(() => {
-      UI.notesDraft = '';
-      UI.notesAdding = false;
-      renderNotesForm();
-      updateNotes();
-      renderTabs();
-    });
-  };
-  input.addEventListener('keydown', (e) => { if (e.key === 'Enter') submit(); });
-  form.querySelector('.notes-save').addEventListener('click', submit);
-  notesFormBox.appendChild(form);
+  card.dataset.id = note.id;
+  card.querySelector('.note-title').textContent = title;
+  if (body) card.querySelector('.note-body').textContent = body;
+  card.addEventListener('click', () => openNoteEditor(note.id));
+  card.querySelectorAll('.note-act').forEach((act) => act.addEventListener('click', (e) => {
+    e.stopPropagation();
+    const a = act.dataset.a;
+    if (a === 'copy') copyNote(note.id);
+    else if (a === 'edit') openNoteEditor(note.id);
+    else deleteNote(note);
+  }));
+  card.addEventListener('contextmenu', (ev) => { ev.preventDefault(); openNoteMenu(ev, note); });
+  return card;
 }
 
 function updateNotes() {
   if (notesCountBox) notesCountBox.textContent = `${S.notes.length} 张`;
-  if (notesListBox) {
-    notesListBox.innerHTML = '';
-    if (S.notes.length === 0) {
-      notesListBox.appendChild(el('<div class="empty-hint">还没有笔记</div>'));
-      return;
+  if (!notesListBox) return;
+  // 正在编辑的那张不重建:编辑器节点留在原位,其余卡片绕着它重建
+  const editing = notesEditor && S.notes.some((n) => n.id === UI.notesEditingId);
+  if (!editing) { UI.notesEditingId = null; notesEditor = null; }
+  for (const child of [...notesListBox.children]) {
+    if (child !== notesEditor) child.remove();
+  }
+  if (S.notes.length === 0 && !notesEditor) {
+    notesListBox.appendChild(el('<div class="empty-hint">还没有笔记</div>'));
+    return;
+  }
+  const editorInList = notesListBox.contains(notesEditor);
+  let seenEditor = false;
+  for (const note of S.notes) {
+    if (editing && note.id === UI.notesEditingId) {
+      seenEditor = true;
+      if (!editorInList) notesListBox.appendChild(notesEditor);   // 刚打开:排在前面的卡片之后
+      continue;
     }
-    for (const note of S.notes) {
-      const lines = String(note.text || '').split('\n');
-      const title = lines[0] || '';
-      const body = lines.slice(1).join(' ');
-      const card = el(`<div class="note-card">
-        <div class="note-title"></div>
-        ${body ? '<div class="note-body"></div>' : ''}
-        <div class="note-time">${relTime(note.created_at)}</div>
-        <span class="note-del">${Icon('x', 13)}</span>
-      </div>`);
-      card.querySelector('.note-title').textContent = title;
-      if (body) card.querySelector('.note-body').textContent = body;
-      card.querySelector('.note-del').addEventListener('click', (e) => {
-        e.stopPropagation();
-        api.removeNote(note.id).then(updateCurrent);
-      });
-      card.addEventListener('contextmenu', async (ev) => { // 右键删除:先弹确认
-        ev.preventDefault();
-        if (await confirmDialog({ title: '删除笔记', message: `确定删除「${title}」吗?` })) {
-          api.removeNote(note.id).then(updateCurrent);
-        }
-      });
-      notesListBox.appendChild(card);
-    }
+    const card = noteCard(note);
+    if (editorInList && !seenEditor) notesListBox.insertBefore(card, notesEditor);
+    else notesListBox.appendChild(card);
   }
 }
+
+/** 新建 = 顶部插入一张空笔记并进入编辑 */
+async function newNote() {
+  // 已有一张空笔记在编辑:把焦点放回去,不叠加
+  const open = S.notes.find((n) => n.id === UI.notesEditingId);
+  if (open && noteIsBlank(open.text)) { focusNoteEditor(); return; }
+  closeNoteEditor();
+  const note = await api.addNote('');
+  // 状态推送要 150ms 后才到:本地先放进去,编辑器立刻能开
+  S.notes = [note, ...S.notes.filter((n) => n.id !== note.id)];
+  UI.notesEditingId = note.id;
+  notesEditor = buildNoteEditor(note);
+  updateNotes();
+  focusNoteEditor();
+}
+
+function openNoteEditor(id) {
+  const note = S.notes.find((n) => n.id === id);
+  if (!note) return;
+  if (UI.notesEditingId === id) { focusNoteEditor(); return; }
+  closeNoteEditor();                       // 另一张还在编辑:先收起
+  UI.notesEditingId = id;
+  notesEditor = buildNoteEditor(note);
+  updateNotes();
+  focusNoteEditor();
+}
+
+/** 收起编辑器;没写任何字的空笔记顺手删掉 */
+function closeNoteEditor() {
+  if (UI.notesEditingId === null) return;
+  const id = UI.notesEditingId;
+  const ta = notesEditor ? notesEditor.querySelector('textarea') : null;
+  UI.notesEditingId = null;
+  notesEditor = null;
+  if (ta && noteIsBlank(ta.value)) {
+    S.notes = S.notes.filter((n) => n.id !== id);   // 本地先摘掉,免得闪一下空卡片
+    api.removeNote(id);
+  }
+  if (notesListBox) updateNotes();
+}
+
+function focusNoteEditor() {
+  const ta = notesEditor ? notesEditor.querySelector('textarea') : null;
+  if (!ta) return;
+  autosizeNoteEditor(ta);     // 建卡片时它还没进文档量不准;现在已在列表里,按真实排版再量一次
+  requestAnimationFrame(() => {
+    if (!ta.isConnected) return;
+    ta.focus();
+    ta.setSelectionRange(ta.value.length, ta.value.length);
+  });
+}
+
+function buildNoteEditor(note) {
+  const card = el(`<div class="card note-editor">
+    <textarea class="note-editor-text" rows="1" spellcheck="false" placeholder="首行为标题,回车换行;写完按 Esc 或 Ctrl+Enter"></textarea>
+    <div class="note-editor-bar">
+      <span class="note-editor-hint">改动自动保存</span>
+      <span class="spacer"></span>
+      <span class="note-editor-link" title="复制全文">${Icon('copy', 11)}<span>复制全文</span></span>
+      <span class="note-editor-done" title="收起编辑器(Esc / Ctrl+Enter)">完成</span>
+    </div>
+  </div>`);
+  card.dataset.id = note.id;
+  const ta = card.querySelector('textarea');
+  // 只在这里赋一次值:之后程序不再碰它,原生撤销栈(Ctrl+Z / Ctrl+Y)才保得住
+  ta.value = note.text;
+  autosizeNoteEditor(ta);
+  ta.addEventListener('input', () => {                 // 自动保存:每改一下就写回
+    autosizeNoteEditor(ta);
+    api.updateNote(note.id, ta.value);
+  });
+  ta.addEventListener('keydown', (e) => {
+    if (e.isComposing) return;                         // 输入法组字中:Esc / 回车归输入法
+    if (e.key === 'Escape') { e.preventDefault(); closeNoteEditor(); return; }
+    if (e.key === 'Enter' && e.ctrlKey) { e.preventDefault(); closeNoteEditor(); }
+    // 没有选区而鼠标正悬停在别的卡片上:Ctrl+C 复制那张的全文(有选区时仍是复制选区)
+    if (e.ctrlKey && !e.altKey && !e.shiftKey && (e.key === 'c' || e.key === 'C')
+        && ta.selectionStart === ta.selectionEnd) {
+      const target = S.notes.find((n) => n.id === UI.notesHoverId && n.id !== note.id);
+      if (target) { e.preventDefault(); copyNote(target.id); }
+    }
+  });
+  card.querySelector('.note-editor-link').addEventListener('click', (e) => { e.stopPropagation(); copyNote(note.id); });
+  card.querySelector('.note-editor-done').addEventListener('click', () => closeNoteEditor());
+  card.addEventListener('click', (e) => { if (e.target === card) focusNoteEditor(); });
+  return card;
+}
+
+/** 高度贴合内容,封顶 = 窗口高度的一半(同 macOS 版);超出后编辑器内部滚动 */
+function autosizeNoteEditor(ta) {
+  const max = Math.max(120, (window.innerHeight / currentZoom()) * 0.5);
+  ta.style.height = 'auto';
+  const need = ta.scrollHeight + 2;
+  ta.style.height = `${Math.min(need, max)}px`;
+  ta.style.overflowY = need > max ? 'auto' : 'hidden';
+}
+
+/** 复制全文(走主进程:不记进本应用的剪贴板历史、不触发自动粘贴),并在卡片上给「已复制」反馈 */
+function copyNote(id) {
+  api.copyNote(id).then((ok) => {
+    if (!ok) return;
+    UI.notesCopied = { id, until: Date.now() + 1500 };
+    updateNotes();
+    const link = notesEditor && notesEditor.dataset.id === id ? notesEditor.querySelector('.note-editor-link') : null;
+    if (link) {
+      link.classList.add('done');
+      link.querySelector('span').textContent = '已复制';
+    }
+    const token = UI.notesCopied;
+    setTimeout(() => {
+      if (UI.notesCopied === token) { UI.notesCopied = null; updateNotes(); }
+      if (link && link.isConnected) {
+        link.classList.remove('done');
+        link.querySelector('span').textContent = '复制全文';
+      }
+    }, 1600);
+  });
+}
+
+async function deleteNote(note) {
+  const { title } = splitNoteText(note.text);
+  if (!(await confirmDialog({ title: '删除笔记', message: `确定删除「${title}」吗?` }))) return;
+  if (UI.notesEditingId === note.id) { UI.notesEditingId = null; notesEditor = null; }
+  api.removeNote(note.id).then(updateCurrent);
+}
+
+/** 右键菜单:复制全文 / 编辑 / 删除 */
+function openNoteMenu(ev, note) {
+  closeNoteMenu();
+  const overlay = el(`<div class="ctx-overlay">
+    <div class="ctx-menu">
+      <div class="ctx-item" data-a="copy">${Icon('copy', 13)}<span>复制全文</span></div>
+      <div class="ctx-item" data-a="edit">${Icon('pencil', 13)}<span>编辑</span></div>
+      <div class="ctx-sep"></div>
+      <div class="ctx-item danger" data-a="del">${Icon('trash', 13)}<span>删除笔记</span></div>
+    </div>
+  </div>`);
+  const menu = overlay.querySelector('.ctx-menu');
+  overlay.addEventListener('mousedown', (e) => { if (e.target === overlay) closeNoteMenu(); });
+  overlay.addEventListener('contextmenu', (e) => e.preventDefault());
+  overlay.querySelectorAll('.ctx-item').forEach((item) => item.addEventListener('click', () => {
+    closeNoteMenu();
+    const a = item.dataset.a;
+    if (a === 'copy') copyNote(note.id);
+    else if (a === 'edit') openNoteEditor(note.id);
+    else deleteNote(note);
+  }));
+  document.body.appendChild(overlay);
+  // 贴着鼠标显示;靠右 / 靠下放不下就往回收(浮层按 zoom 抵消了缩放,坐标要除回去)
+  const vw = window.innerWidth / currentZoom();
+  const vh = window.innerHeight / currentZoom();
+  menu.style.left = `${Math.max(6, Math.min(ev.clientX / currentZoom(), vw - menu.offsetWidth - 6))}px`;
+  menu.style.top = `${Math.max(6, Math.min(ev.clientY / currentZoom(), vh - menu.offsetHeight - 6))}px`;
+  notesMenu = overlay;
+}
+
+function closeNoteMenu() {
+  if (!notesMenu) return;
+  notesMenu.remove();
+  notesMenu = null;
+}
+
+// 右键菜单开着:Esc 只关菜单
+document.addEventListener('keydown', (e) => {
+  if (!notesMenu || e.key !== 'Escape') return;
+  e.preventDefault();
+  e.stopImmediatePropagation();
+  closeNoteMenu();
+}, true);
+
+// 悬停某张卡片时按 Ctrl+C = 复制全文(编辑器里按 Ctrl+C 仍是复制选区);
+// 只在窗口有键盘焦点时生效(没点过窗口时 Ctrl+C 发给当前 App)
+document.addEventListener('keydown', (e) => {
+  if (!S || UI.settingsOpen || S.settings.tab !== 'Notes' || e.isComposing) return;
+  if (!(e.ctrlKey && !e.altKey && !e.shiftKey && (e.key === 'c' || e.key === 'C'))) return;
+  const t = e.target;
+  if (t && (t.tagName === 'TEXTAREA' || t.tagName === 'INPUT')) return;
+  const note = S.notes.find((n) => n.id === UI.notesHoverId);
+  if (!note) return;
+  e.preventDefault();
+  copyNote(note.id);
+});
 
 // MARK: - 下载
 
@@ -1123,6 +1319,7 @@ const BASE_UI_WIDTH = 472;
 function applyUiScale() {
   const z = Math.max(0.8, Math.min(1.8, window.innerWidth / BASE_UI_WIDTH));
   document.documentElement.style.setProperty('--ui-zoom', z.toFixed(3));
+  if (notesEditor) autosizeNoteEditor(notesEditor.querySelector('textarea'));
 }
 window.addEventListener('resize', applyUiScale);
 

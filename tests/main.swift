@@ -1,6 +1,6 @@
-// main.swift — 待办分组逻辑无头测试(不启动 App)
+// main.swift — 待办分组 / 笔记模型与存储的无头测试(不启动 App)
 // 运行: SIDEDOCK_PROMOSHOT=1 SIDEDOCK_DATA_DIR=<空目录> \
-//   swiftc Sources/{AppState,Stores,Downloads,PasteHelper,MusicController,ShelfBarController,Panel,Views}.swift tests/main.swift -o /tmp/todo-test && /tmp/todo-test
+//   swiftc Sources/{AppState,Stores,Downloads,PasteHelper,MusicController,ShelfBarController,Panel,Views,IconFont}.swift tests/main.swift -o /tmp/todo-test && /tmp/todo-test
 import Foundation
 
 var failures = 0
@@ -77,6 +77,32 @@ expect(store.bucket(of: legacyDone) == 4, "无完成时间的已完成条目按�
 let removed = store.items[1]
 store.remove(removed.id)
 expect(!store.items.contains(removed), "删除条目从 store 移除")
+
+// 笔记:首行 = 标题,正文摘要不含空行;空笔记判定
+var note = Note(text: "标题\n\n第二段\n \n第三段")
+expect(note.title == "标题", "笔记:首个非空行作标题")
+expect(note.body == "第二段\n第三段", "笔记:正文摘要是其后的非空行(空白行不显示)")
+note.text = "\n\n标题在空行之后\n正文"
+expect(note.title == "标题在空行之后" && note.body == "正文", "笔记:开头的空行跳过")
+note.text = " \n\t\n"
+expect(note.isBlank, "笔记:只有空白 = 空笔记")
+expect(!Note(text: "x").isBlank, "笔记:有内容不算空笔记")
+
+// 笔记存储:编辑即保存并记 updatedAt;文字没变不刷新;空笔记重新加载时不保留
+let notes = NotesStore()
+let target = Note(text: "第一版")
+notes.notes = [target]
+notes.update(target.id, text: "第一版\n第二行")
+expect(notes.notes[0].text == "第一版\n第二行", "笔记存储:编辑写回内容")
+expect(notes.notes[0].updatedAt != nil, "笔记存储:编辑后记 updatedAt")
+let editedAt = notes.notes[0].updatedAt
+notes.update(target.id, text: "第一版\n第二行")
+expect(notes.notes[0].updatedAt == editedAt, "笔记存储:文字没变不刷新 updatedAt")
+let kept = notes.notes[0]
+notes.notes = [Note(text: " \n"), kept]
+expect(NotesStore().notes.count == 1 && NotesStore().notes[0].text == kept.text, "笔记存储:落盘后可读回,空白笔记重新加载时不保留")
+notes.remove(kept.id)
+expect(notes.notes.allSatisfy(\.isBlank) && NotesStore().notes.isEmpty, "笔记存储:删除后落盘")
 
 if failures == 0 {
     print("ALL PASS")

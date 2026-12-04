@@ -90,18 +90,56 @@ enum PasswordGenerator {
     }
 }
 
-// MARK: - 笔记(证据: 删除这张笔记 / 回车保存)
+// MARK: - 笔记(证据: 删除这张笔记;首行 = 标题)
 
 struct Note: Codable, Identifiable, Equatable {
     var id: UUID = UUID()
     var text: String
     var createdAt: Date = Date()
+    var updatedAt: Date? = nil   // 最近一次编辑;旧数据没有这个字段 = 从未编辑过
+
+    /// 有内容的行(空白行跳过):卡片预览用
+    private var contentLines: [Substring] {
+        text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
+            .filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
+    }
+
+    /// 首个非空行当标题(前面的空白行跳过)
+    var title: String {
+        contentLines.first.map(String.init) ?? ""
+    }
+
+    /// 标题之后的正文(保留换行;空白行不显示)
+    var body: String {
+        contentLines.dropFirst().joined(separator: "\n")
+    }
+
+    var isBlank: Bool {
+        text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
 }
 
 final class NotesStore: ObservableObject, JSONStore {
     let filename = "notes.json"
     @Published var notes: [Note] = [] { didSet { saveJSON(notes) } }
-    init() { notes = loadJSON([Note].self) ?? [] }
+
+    init() {
+        let loaded = loadJSON([Note].self) ?? []
+        // 新建后没写字就退出的空笔记不保留(它没有任何内容)
+        notes = loaded.filter { !$0.isBlank }
+        if notes.count != loaded.count { saveJSON(notes) }
+    }
+
+    /// 编辑器每改一下就调一次(自动保存);文字没变则不动,免得白写盘、白刷"编辑于"
+    func update(_ id: UUID, text: String) {
+        guard let i = notes.firstIndex(where: { $0.id == id }), notes[i].text != text else { return }
+        notes[i].text = text
+        notes[i].updatedAt = Date()
+    }
+
+    func remove(_ id: UUID) {
+        notes.removeAll { $0.id == id }
+    }
 }
 
 // MARK: - 待办(证据: 到点弹系统通知 / 标记为未完成 / 清除全部已完成)

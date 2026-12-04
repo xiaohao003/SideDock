@@ -17,6 +17,8 @@ contextBridge.exposeInMainWorld('sidedock', {
 
   // 笔记
   addNote: (text) => ipcRenderer.invoke('notes:add', text),
+  updateNote: (id, text) => ipcRenderer.invoke('notes:update', id, text),
+  copyNote: (id) => ipcRenderer.invoke('notes:copy', id),
   removeNote: (id) => ipcRenderer.invoke('notes:remove', id),
 
   // 暂存

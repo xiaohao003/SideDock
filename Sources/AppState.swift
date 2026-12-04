@@ -212,9 +212,10 @@ final class UIState: ObservableObject {
     // 下载:分段(最近/全部)+ 搜索
     @Published var downloadsAll = false
     @Published var downloadsSearch = ""
-    // 笔记 / 密码:内联新建表单开关
-    @Published var notesAdding = false
-    @Published var notesDraft = ""
+    // 笔记:就地编辑(非 nil = 这张笔记处于编辑态;新建 = 插入一张空笔记后进入编辑)
+    @Published var noteEditingID: UUID?
+    @Published var notesCopiedID: UUID?    // 「已复制」反馈(1.5s 后清掉)
+    // 密码:内联新建表单开关
     @Published var vaultAdding = false
     @Published var vaultSite = ""
     @Published var vaultAccount = ""
@@ -243,6 +244,7 @@ final class UIState: ObservableObject {
     @Published var hotkeyRecording = false
     var hotkeyMonitor: Any?
     var clipKeyMonitor: Any?
+    var noteKeyMonitor: Any?
 
     /// 界面缩放系数:面板宽 / 设计基准宽(472),0.8~1.8(与 Windows 版同规则)
     static var uiScale: CGFloat {
@@ -346,6 +348,14 @@ final class AppState: ObservableObject {
     /// 便捷绑定(替代 @State + $value)
     func uiBind<Value>(_ keyPath: ReferenceWritableKeyPath<UIState, Value>) -> Binding<Value> {
         Binding(get: { self.ui[keyPath: keyPath] }, set: { self.ui[keyPath: keyPath] = $0 })
+    }
+
+    /// 写入系统剪贴板,且不记入本应用的剪贴板历史。
+    /// 与密码页同口径:笔记里常放连接串/口令,不该再往 clipboard.json 里复制一份。
+    func copyPrivately(_ text: String) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+        clipboard.suppressNextPoll()
     }
 }
 

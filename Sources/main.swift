@@ -294,8 +294,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// 无菜单栏 accessory 应用的输入框需要 Edit 菜单承接 ⌘X/⌘C/⌘V/⌘A 的按键等价物:
     /// 没有它,非激活面板里 SwiftUI TextField 的粘贴/全选会静默失效
     /// (菜单项 target 为 nil,按键等价物经响应链路由到字段编辑器的 cut:/copy:/paste:/selectAll:)
+    /// 撤销/重做给笔记编辑器用(多行编辑改错了可回退;单行输入框不允许撤销,菜单项自动置灰)
     private func setupEditMenu() {
         let edit = NSMenu(title: "编辑")
+        // undo:/redo: 不在 NSTextView 的公开 Swift 接口里(运行时它响应这两个选择器),只能写字符串
+        edit.addItem(withTitle: "撤销", action: Selector(("undo:")), keyEquivalent: "z")
+        edit.addItem(withTitle: "重做", action: Selector(("redo:")), keyEquivalent: "Z")
+        edit.addItem(.separator())
         edit.addItem(withTitle: "剪切", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
         edit.addItem(withTitle: "拷贝", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
         edit.addItem(withTitle: "粘贴", action: #selector(NSText.paste(_:)), keyEquivalent: "v")

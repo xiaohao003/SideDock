@@ -310,16 +310,29 @@ function copyClipBack(entry) {
       ok = true;
     }
   } catch { ok = false; }
-  if (ok) {
-    // 序号对齐避免自记:让下一轮轮询看到"无变化"
-    lastClipText = clipboard.readText();
-    const img = clipboard.readImage();
-    if (!img.isEmpty()) {
-      const size = img.getSize();
-      lastClipImageKey = `${size.width}x${size.height}`;
-    }
-  }
+  if (ok) markClipboardOwnWrite();
   return ok;
+}
+
+/** 自己刚写了系统剪贴板:把轮询基准对齐,避免这次写入被记进剪贴板历史 */
+function markClipboardOwnWrite() {
+  lastClipText = clipboard.readText();
+  const img = clipboard.readImage();
+  if (!img.isEmpty()) {
+    const size = img.getSize();
+    lastClipImageKey = `${size.width}x${size.height}`;
+  }
+}
+
+/** 复制笔记全文。笔记里常放连接串 / 口令:走系统剪贴板,但不记进本应用的剪贴板历史、不触发自动粘贴 */
+function copyNoteText(note) {
+  try {
+    clipboard.writeText(String(note.text || '').trim());   // 与 macOS 版一致:去掉首尾空白
+  } catch {
+    return false;
+  }
+  markClipboardOwnWrite();
+  return true;
 }
 
 // MARK: - 下载目录监控(2s;对应 Rust DownloadsStore.refresh)
@@ -460,7 +473,16 @@ function registerIpc() {
   ipcMain.handle('store:toggleTodo', (_e, id) => { stores.toggleTodo(todos, id); schedulePush(); });
   ipcMain.handle('store:removeTodo', (_e, id) => { stores.removeTodo(todos, id); schedulePush(); });
 
-  ipcMain.handle('notes:add', (_e, text) => { stores.addNote(notes, String(text || '').trim()); schedulePush(); });
+  ipcMain.handle('notes:add', (_e, text) => {
+    const note = stores.addNote(notes, String(text ?? ''));
+    schedulePush();
+    return note;
+  });
+  ipcMain.handle('notes:update', (_e, id, text) => { stores.updateNote(notes, id, String(text ?? '')); schedulePush(); });
+  ipcMain.handle('notes:copy', (_e, id) => {
+    const note = notes.find((n) => n.id === id);
+    return note ? copyNoteText(note) : false;
+  });
   ipcMain.handle('notes:remove', (_e, id) => { stores.removeNote(notes, id); schedulePush(); });
 
   ipcMain.handle('shelf:remove', (_e, id) => { stores.removeShelf(shelf, id); schedulePush(); });

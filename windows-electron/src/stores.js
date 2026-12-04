@@ -145,17 +145,34 @@ function removeTodo(items, id) {
 // MARK: - 笔记
 
 function loadNotes() {
-  const notes = loadJson('notes.json', []);
-  return Array.isArray(notes) ? notes : [];
+  const raw = loadJson('notes.json', []);
+  const notes = Array.isArray(raw) ? raw.filter((n) => n && typeof n === 'object') : [];
+  // 新建后没写字就关掉的空笔记不保留(它没有任何内容)
+  const kept = notes.filter((n) => !logic.noteIsBlank(n.text));
+  if (kept.length !== notes.length) saveNotes(kept);
+  return kept;
 }
 
 function saveNotes(notes) {
   saveJson('notes.json', notes);
 }
 
+/** 新建(允许空文本:编辑器里再写);返回新建的笔记 */
 function addNote(notes, text) {
-  notes.unshift({ id: randomUUID(), text, created_at: new Date().toISOString() });
+  const note = { id: randomUUID(), text, created_at: new Date().toISOString() };
+  notes.unshift(note);
   saveNotes(notes);
+  return note;
+}
+
+/** 编辑器每改一下调一次(自动保存);文字没变则不写盘、不刷新「编辑于」 */
+function updateNote(notes, id, text) {
+  const note = notes.find((n) => n.id === id);
+  if (!note || note.text === text) return false;
+  note.text = text;
+  note.updated_at = new Date().toISOString();
+  saveNotes(notes);
+  return true;
 }
 
 function removeNote(notes, id) {
@@ -389,6 +406,7 @@ module.exports = {
   loadNotes,
   saveNotes,
   addNote,
+  updateNote,
   removeNote,
   loadShelf,
   saveShelf,

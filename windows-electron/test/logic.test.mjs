@@ -1,11 +1,19 @@
 // logic.test.mjs — 纯逻辑层测试(移植 Rust 版 cargo test 断言)
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { createRequire } from 'node:module';
 import {
   localDateStr, addDaysISO, dueDateForPreset, bucketOf, countFor,
   generatePassword, formatBytes, downloadGroupOf, clampIntoBounds,
-  hotkeyDisplay, hotkeyAccelerator,
+  hotkeyDisplay, hotkeyAccelerator, splitNoteText, noteIsBlank,
 } from '../src/logic.js';
+
+// stores.js 是 CommonJS(主进程直接 require):测试里照样加载,数据目录指到系统临时目录
+const require = createRequire(import.meta.url);
+const stores = require('../src/stores.js');
 
 const DAY = 24 * 3600 * 1000;
 
@@ -123,4 +131,44 @@ test('快捷键显示与加速键', () => {
   assert.equal(hotkeyAccelerator(spec), 'Control+Alt+S');
   assert.equal(hotkeyDisplay({ ctrl: true, alt: true, shift: false, win: false, code: 'Space' }), 'Ctrl+Alt+空格');
   assert.equal(hotkeyAccelerator({ ctrl: false, alt: false, shift: false, win: true, code: 'Digit5' }), 'Super+5');
+});
+
+test('笔记文本:首个非空行作标题,其后非空行作正文摘要', () => {
+  assert.deepEqual(splitNoteText('标题\n第二行\n第三行'), { title: '标题', body: '第二行\n第三行' });
+  assert.deepEqual(splitNoteText('标题\n\n第二段\n \n第三段'), { title: '标题', body: '第二段\n第三段' }, '正文里的空行不显示');
+  assert.deepEqual(splitNoteText('\n\n标题\n正文'), { title: '标题', body: '正文' }, '前面的空行跳过');
+  assert.deepEqual(splitNoteText('标题\r\n正文'), { title: '标题', body: '正文' }, 'CRLF 也认');
+  assert.deepEqual(splitNoteText('只有标题'), { title: '只有标题', body: '' });
+  assert.deepEqual(splitNoteText('   \n \n'), { title: '', body: '' }, '全是空白 = 没有标题');
+  assert.equal(noteIsBlank('  \n \n'), true);
+  assert.equal(noteIsBlank('x'), false);
+});
+
+test('笔记存储:新建可为空;编辑即保存并记 updated_at;空笔记加载时清掉', () => {
+  stores.setDataDir(fs.mkdtempSync(path.join(os.tmpdir(), 'sidedock-test-')));
+  const notes = [];
+  const blank = stores.addNote(notes, '');
+  assert.equal(notes.length, 1, '新建插入一张');
+  assert.equal(blank.text, '', '新建的笔记是空的,内容在编辑器里写');
+
+  assert.equal(stores.updateNote(notes, blank.id, '第一行标题\n第二行正文'), true);
+  assert.equal(notes[0].text, '第一行标题\n第二行正文', '编辑写回内容');
+  assert.ok(notes[0].updated_at, '编辑后记 updated_at(卡片显示「编辑于」用)');
+  const editedAt = notes[0].updated_at;
+
+  assert.equal(stores.updateNote(notes, blank.id, '第一行标题\n第二行正文'), false, '文字没变不重复保存');
+  assert.equal(notes[0].updated_at, editedAt, '没改动时不刷新 updated_at');
+  assert.equal(stores.updateNote(notes, 'no-such-id', 'x'), false, '不存在的 id 不报错');
+
+  stores.addNote(notes, '');                     // 新建后没写字就关掉的那种
+  stores.addNote(notes, '   \n ');
+  assert.equal(notes.length, 3);
+  const reloaded = stores.loadNotes();
+  assert.equal(reloaded.length, 1, '空笔记加载时被清掉');
+  assert.equal(reloaded[0].text, '第一行标题\n第二行正文');
+  const onDisk = JSON.parse(fs.readFileSync(path.join(stores.getDataDir(), 'notes.json'), 'utf8'));
+  assert.equal(onDisk.length, 1, '清掉后已回写 notes.json');
+
+  stores.removeNote(notes, blank.id);
+  assert.equal(stores.loadNotes().length, 0, '删除后为空');
 });
