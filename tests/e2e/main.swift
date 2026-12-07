@@ -70,6 +70,8 @@ final class TodoEditE2E {
     let ax: Bool
     /// 本机运行:先等用户空闲,运行中挂看门狗
     let gated: Bool
+    /// 构建机上是否已把别的应用切到前台(见 bringOtherAppFront)
+    var otherAppFront = false
     var failures: [String] = []
     var passes = 0
     var watchdog: Timer?
@@ -244,11 +246,11 @@ final class TodoEditE2E {
     }
 
     /// 让面板成为 key 窗口。nonactivating 面板成为 key 不会激活本 App;
-    /// 构建机上没有人在用,第一次没成就直接激活本 App 再取
+    /// 构建机上没有人在用、也没有别的应用在前台时,第一次没成就直接激活本 App 再取
     func makeKey() -> Bool {
         let before = "isKey=\(panel.isKeyWindow) appActive=\(NSApp.isActive)"
         panel.makeKeyAndOrderFront(nil)
-        if !panel.isKeyWindow && !gated {
+        if !panel.isKeyWindow && !gated && !otherAppFront {
             NSApp.activate(ignoringOtherApps: true)
             panel.makeKeyAndOrderFront(nil)
         }
@@ -296,7 +298,32 @@ final class TodoEditE2E {
         // 等用户空闲期间不占屏
         panel.orderOut(nil)
         log("启动完成:窗口数=\(NSApp.windows.count) tab=\(state.settings.tab) 条目=\(state.todos.items.count) 模式=\(gated ? "本机(等空闲)" : "构建机(直接开始)")\(ax ? "+辅助功能入口" : "")")
-        if gated { waitForIdle() } else { after(0.3) { self.begin() } }
+        if gated {
+            waitForIdle()
+        } else {
+            bringOtherAppFront { self.begin() }
+        }
+    }
+
+    /// 构建机上起初没有别的前台应用,面板一成为 key 本 App 就跟着被激活。真实使用中用户的前台应用是别的 App,
+    /// nonactivating 面板成为 key 时本 App 不被激活——输入框在这种条件下能不能聚焦才是要回答的问题,
+    /// 所以先把访达切到前台,按真实条件测。切不过去就如实记下(此时「本 App 不被激活」的断言不查)
+    func bringOtherAppFront(then: @escaping () -> Void) {
+        guard let finder = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.finder").first else {
+            log("[info] 构建机上没有访达进程,按「没有别的前台应用」测"); after(0.3) { then() }; return
+        }
+        let requested = finder.activate(options: [])
+        func settle(_ tries: Int) {
+            let front = NSWorkspace.shared.frontmostApplication
+            if front?.bundleIdentifier == "com.apple.finder" || tries >= 30 {
+                otherAppFront = front?.bundleIdentifier == "com.apple.finder"
+                log("[info] 把访达切到前台:请求=\(requested) 第 \(tries) 次查看 前台=\(front?.bundleIdentifier ?? "无") 本 App 激活=\(NSApp.isActive)")
+                after(0.3) { then() }
+                return
+            }
+            after(0.1) { settle(tries + 1) }
+        }
+        settle(0)
     }
 
     func begin() {
@@ -314,7 +341,9 @@ final class TodoEditE2E {
             self.log("展开后 isKey=\(self.panel.isKeyWindow) appActive=\(NSApp.isActive) frame=\(self.panel.frame) 第一响应者=\(self.panel.firstResponder.map { String(describing: type(of: $0)) } ?? "nil")")
             if self.gated { self.startWatchdog() }
             guard self.makeKey() else { self.check(false, "面板成为 key 窗口(nonactivating,不激活本 App)"); self.end(aborted: false); return }
-            if self.gated { self.check(!NSApp.isActive, "面板成为 key 时本 App 没有被激活(前台应用不受影响)") }
+            if self.gated || self.otherAppFront {
+                self.check(!NSApp.isActive, "面板成为 key 时本 App 没有被激活(前台应用不受影响)")
+            }
             self.logFocus("刚成为 key")
             self.render("e2e-00-list")
             self.enter(0, go: "go-1", what: "点标题") { self.step1() }
@@ -344,6 +373,9 @@ final class TodoEditE2E {
         logTextField()
         check(fieldEditor() != nil, "\(label):输入框自动成为第一响应者(直接可打字)")
         check((editingTextField()?.focusRingType ?? .default) == .none, "\(label):输入框没有系统自带的聚焦环(只有自绘边框)")
+        let selected = fieldEditor()?.selectedRange() ?? NSRange(location: -1, length: -1)
+        check(selected.location == 0 && selected.length == (fieldEditor()?.string ?? "").utf16.count,
+              "\(label):原标题全选(直接打字即整体替换;选区 \(selected.location)+\(selected.length))")
         check(panel.isKeyWindow, "\(label):面板是 key 窗口")
     }
 
@@ -396,7 +428,9 @@ final class TodoEditE2E {
             self.log("进入前 isKey=\(self.panel.isKeyWindow) appActive=\(NSApp.isActive)")
             self.enter(2, go: "go-3", what: "面板不是 key 时进入编辑") {
                 self.checkEntered(2, "面板不是 key 时进入编辑")
-                if self.gated { self.check(!NSApp.isActive, "面板不是 key 时进入编辑:本 App 没有被激活") }
+                if self.gated || self.otherAppFront {
+                    self.check(!NSApp.isActive, "面板不是 key 时进入编辑:本 App 没有被激活")
+                }
                 self.render("e2e-04-nonkey-editing")
                 if let fe = self.fieldEditor() { fe.insertText("改的", replacementRange: fe.selectedRange()) }
                 self.after(0.4) {

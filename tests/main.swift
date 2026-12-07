@@ -169,6 +169,9 @@ do {
     expect(todos.items[0].title == "改好的标题", "改标题:改成空白 → 保持原标题")
     todos.rename(todos.items[0].id, title: "改好的标题")
     expect(todos.items[0].title == "改好的标题", "改标题:文字没变化 → 不动")
+    todos.rename(todos.items[0].id, title: " 两行 \r\n 标题 \n\n ")
+    expect(todos.items[0].title == "两行 标题", "改标题:换行并成一个空格(标题只有一行)")
+    todos.rename(todos.items[0].id, title: "改好的标题")
     todos.rename(UUID(), title: "无此条目")
     expect(todos.items.count == 3 && todos.items[0].title == "改好的标题", "改标题:找不到条目不崩、不动别的")
 

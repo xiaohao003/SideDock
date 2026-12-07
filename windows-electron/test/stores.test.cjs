@@ -19,6 +19,13 @@ test('改标题:去掉首尾空白,只动文字,不碰到期时间和完成状�
   assert.deepEqual(stores.loadTodos().map((x) => x.title), ['改好的标题']);
 });
 
+test('改标题:换行并成一个空格(标题只有一行)', () => {
+  const items = [];
+  const it = stores.addTodo(items, '原标题', null);
+  assert.equal(stores.renameTodo(items, it.id, ' 两行 \r\n 标题 \n\n '), true);
+  assert.equal(it.title, '两行 标题');
+});
+
 test('改标题:空串 / 没变化 / 找不到条目都不写', () => {
   const items = [];
   const it = stores.addTodo(items, '原标题', null);

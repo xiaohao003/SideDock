@@ -170,9 +170,14 @@ final class TodoStore: ObservableObject, JSONStore {
         }
     }
 
-    /// 改标题。只动文字,不碰到期时间和完成状态;去掉首尾空白,空串或没变化就不写
+    /// 改标题。只动文字,不碰到期时间和完成状态;标题只有一行:换行并成一个空格、去掉首尾空白,
+    /// 空串或没变化就不写
     func rename(_ id: UUID, title: String) {
-        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleaned = title.components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+            .joined(separator: " ")
+        let trimmed = cleaned.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, let i = items.firstIndex(where: { $0.id == id }),
               items[i].title != trimmed else { return }
         items[i].title = trimmed

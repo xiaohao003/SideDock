@@ -142,10 +142,10 @@ function removeTodo(items, id) {
   }
 }
 
-/** 改标题(与 macOS 版 TodoStore.rename 同规则):去掉首尾空白;空串 / 没变化 / 找不到条目都不动,
- *  只动文字,不碰到期时间和完成状态。返回是否真的改了 */
+/** 改标题(与 macOS 版 TodoStore.rename 同规则):去掉首尾空白、换行并成一个空格(标题只有一行);
+ *  空串 / 没变化 / 找不到条目都不动,只动文字,不碰到期时间和完成状态。返回是否真的改了 */
 function renameTodo(items, id, title) {
-  const text = String(title ?? '').trim();
+  const text = String(title ?? '').split(/\r?\n/).map((s) => s.trim()).filter(Boolean).join(' ').trim();
   const it = items.find((x) => x.id === id);
   if (!text || !it || it.title === text) return false;
   it.title = text;

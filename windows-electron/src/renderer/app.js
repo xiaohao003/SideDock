@@ -495,7 +495,7 @@ function mountTodoEdit(row, reset = true) {
   requestAnimationFrame(() => {
     if (!input.isConnected || UI.todoEditingId !== row.dataset.id) return;
     input.focus();
-    input.setSelectionRange(input.value.length, input.value.length);   // 光标放末尾(同笔记编辑器)
+    input.select();   // 原标题全选:直接打字就是整体替换,要改其中几个字就点一下要改的位置(与 macOS 版一致)
   });
 }
 
