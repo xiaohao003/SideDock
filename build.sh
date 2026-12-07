@@ -17,7 +17,7 @@ swiftc -O \
   -framework AppKit -framework SwiftUI -framework Combine \
   -framework LocalAuthentication -framework QuickLookThumbnailing \
   -framework Security -framework ServiceManagement -framework UserNotifications \
-  Sources/main.swift Sources/AppState.swift Sources/Panel.swift Sources/Views.swift \
+  Sources/main.swift Sources/AppDelegate.swift Sources/AppState.swift Sources/Panel.swift Sources/Views.swift \
   Sources/Stores.swift Sources/Downloads.swift Sources/ShelfBarController.swift \
   Sources/MusicController.swift Sources/PasteHelper.swift Sources/ClipboardBar.swift \
   Sources/IconFont.swift \
