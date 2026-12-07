@@ -178,11 +178,13 @@ struct Settings: Codable {
     /// "Auto"(自动切换)时 defaults 反映不了当下值,退回 effectiveAppearance。
     static func systemIsDark() -> Bool {
         let style = (UserDefaults.standard.string(forKey: "AppleInterfaceStyle") ?? "").lowercased()
+        // NSApp 可能还不存在(无头测试里渲染视图时会走到这里):拿不到外观就按浅色算,不强解包
+        let appearance = NSApp?.effectiveAppearance
         if style == "auto" {
-            return NSApp.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+            return appearance?.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
         }
         if !style.isEmpty { return style.contains("dark") }
-        return NSApp.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+        return appearance?.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
     }
 
     /// 跟随系统模式下,把生效主题同步为系统外观

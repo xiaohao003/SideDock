@@ -22,6 +22,7 @@ if !isolatedDataDirOK() {
 var failures = 0
 func expect(_ cond: Bool, _ name: String) {
     print((cond ? "PASS  " : "FAIL  ") + name)
+    fflush(stdout)   // 进程要是崩了,CI 日志里也看得到跑到了哪一条
     if !cond { failures += 1 }
 }
 
