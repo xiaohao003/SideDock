@@ -72,8 +72,8 @@ final class TodoEditE2E {
     let gated: Bool
     /// 构建机上是否已把别的应用切到前台(见 bringOtherAppFront)
     var otherAppFront = false
-    /// 构建机上是否摆成了「面板是 key、本 App 未激活」(见 settleActivation)
-    var inactiveEmulated = false
+    /// 第一次取 key 之前的前台应用:之后面板成为 key,它必须还在前台
+    var frontBefore = ""
     var failures: [String] = []
     var passes = 0
     var watchdog: Timer?
@@ -343,6 +343,7 @@ final class TodoEditE2E {
         after(1.5) {
             self.log("展开后 isKey=\(self.panel.isKeyWindow) appActive=\(NSApp.isActive) frame=\(self.panel.frame) 第一响应者=\(self.panel.firstResponder.map { String(describing: type(of: $0)) } ?? "nil")")
             if self.gated { self.startWatchdog() }
+            self.frontBefore = self.frontmost()
             guard self.makeKey() else { self.check(false, "面板成为 key 窗口"); self.end(aborted: false); return }
             self.settleActivation {
                 self.logFocus("刚成为 key")
@@ -352,27 +353,30 @@ final class TodoEditE2E {
         }
     }
 
-    /// 面板成为 key 之后缓半秒,记下前台应用有没有变。构建机上再摆成用户真实点击 nonactivating 面板之后的样子:
-    /// 面板是 key、本 App 未激活——输入框在这种条件下能不能聚焦才是要回答的问题。
-    /// (NSApp.isActive 不能当「抢了别人前台」的证据:nonactivating 面板成为 key 后它也是 true,
-    /// 前台应用要以 Workspace 报的为准)
+    /// 面板成为 key 之后缓半秒,确认前台应用没有被抢走。
+    /// NSApp.isActive 不能当判据:nonactivating 面板成为 key 后它就是 true(本机、构建机一致),而 Workspace
+    /// 报的前台应用仍是别的应用——这才是「没抢前台」的证据(构建机实测:访达在前台,面板成为 key 后前台仍是访达)。
+    /// 反过来 deactivate 会让面板直接丢掉 key,「面板是 key、NSApp.isActive 为 false」的状态不存在,不用另外模拟
     func settleActivation(then: @escaping () -> Void) {
         after(0.3) {
-            let front = NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "无"
-            self.log("[info] 成为 key 半秒后: 前台应用=\(front) NSApp.isActive=\(NSApp.isActive) isKey=\(self.panel.isKeyWindow)")
-            if self.gated { then(); return }
-            NSApp.deactivate()
-            self.after(0.3) {
-                self.inactiveEmulated = self.panel.isKeyWindow && !NSApp.isActive
-                self.log("[info] 摆成「面板是 key、本 App 未激活」: isKey=\(self.panel.isKeyWindow) NSApp.isActive=\(NSApp.isActive) → \(self.inactiveEmulated ? "成立" : "不成立(按已激活的状态往下测)")")
-                if !self.panel.isKeyWindow { _ = self.makeKey() }
-                then()
-            }
+            self.log("[info] 成为 key 半秒后: 前台应用=\(self.frontmost()) NSApp.isActive=\(NSApp.isActive) isKey=\(self.panel.isKeyWindow)")
+            self.checkFrontmostKept("面板成为 key 时")
+            then()
         }
     }
-    /// 进入第 row 行的编辑。
-    /// AX 模式:放信号,等外部客户端按真实按钮;否则直接调进入编辑的那两步(与 TodoTab.beginEdit 相同:
-    /// 开编辑会话 → 让面板成为 key),所以从「面板不是 key」的状态进入也一并测到
+
+    func frontmost() -> String { NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "无" }
+
+    /// 前台应用还是取 key 之前的那个(它要是就是本 App,说明这个环境里没有别的前台应用可比,只记录不断言)
+    func checkFrontmostKept(_ label: String) {
+        let front = frontmost()
+        guard !frontBefore.isEmpty, frontBefore != Bundle.main.bundleIdentifier, !frontBefore.contains("SideDock") else {
+            log("[info] \(label): 前台应用=\(front)(取 key 之前是 \(frontBefore.isEmpty ? "没记到" : frontBefore),没有别的前台应用可比,不断言)")
+            return
+        }
+        check(front == frontBefore, "\(label)没有抢走前台应用(前台仍是 \(frontBefore))")
+    }
+
     func enter(_ row: Int, go: String, what: String, then: @escaping () -> Void) {
         if ax {
             signal(go)
@@ -382,7 +386,7 @@ final class TodoEditE2E {
         let ok = TodoTitleEdit.begin(items[row], ui: state.ui, store: state.todos)
         let before = "isKey=\(panel.isKeyWindow) appActive=\(NSApp.isActive)"
         (NSApp.windows.first { $0 is SidebarPanel })?.makeKey()
-        log("[info] \(what): begin=\(ok) makeKey 前 \(before) → 后 isKey=\(panel.isKeyWindow) NSApp.isActive=\(NSApp.isActive) 未激活态=\(inactiveEmulated)")
+        log("[info] \(what): begin=\(ok) makeKey 前 \(before) → 后 isKey=\(panel.isKeyWindow) NSApp.isActive=\(NSApp.isActive)")
         wait("\(what)后进入编辑", until: { self.editingRow == row && self.fieldEditor() != nil }, then: then)
     }
 
@@ -449,6 +453,7 @@ final class TodoEditE2E {
             self.log("进入前 isKey=\(self.panel.isKeyWindow) appActive=\(NSApp.isActive)")
             self.enter(2, go: "go-3", what: "面板不是 key 时进入编辑") {
                 self.checkEntered(2, "面板不是 key 时进入编辑")
+                self.checkFrontmostKept("面板不是 key 时成为 key")
                 self.render("e2e-04-nonkey-editing")
                 if let fe = self.fieldEditor() { fe.insertText("改的", replacementRange: fe.selectedRange()) }
                 self.after(0.4) {
