@@ -1,6 +1,8 @@
 // main.swift — 待办分组 / 笔记模型与存储的无头测试(不启动 App)
 // 运行: SIDEDOCK_PROMOSHOT=1 SIDEDOCK_DATA_DIR=<空目录> \
-//   swiftc Sources/{AppState,Stores,Downloads,PasteHelper,MusicController,ShelfBarController,Panel,Views,IconFont}.swift tests/main.swift -o /tmp/todo-test && /tmp/todo-test
+//   swiftc Sources/{AppState,Stores,Downloads,PasteHelper,MusicController,ShelfBarController,Panel,Views,IconFont}.swift \
+//         tests/main.swift tests/hittest.swift -o /tmp/todo-test && /tmp/todo-test
+// 再加 SIDEDOCK_HITTEST=1 会接着实测勾选圈的可点区域(会建一个从不显示的窗口,见 hittest.swift)。
 import Foundation
 
 var failures = 0
@@ -40,6 +42,37 @@ expect(bucketed == unfinished, "每个未完成条目恰好落在一个分组(\(
 
 // 长期预设:无到期时间
 expect(TodoStore.dueDate(forPreset: 5) == nil, "预设 长期 → 无到期时间")
+
+// 行尾状态:逾期按「日」判断(用户实测:昨天加的「明日」待办,今天 09:00 一过全是「已逾期」)
+func at(_ y: Int, _ m: Int, _ d: Int, _ h: Int, _ min: Int) -> Date {
+    cal.date(from: DateComponents(year: y, month: m, day: d, hour: h, minute: min))!
+}
+// 12-06 16:25 加的「明日」待办 → 到期 12-07 09:00
+let tomorrowDue = TodoStore.dueDate(forPreset: 2, now: at(2026, 12, 6, 16, 25), calendar: cal)!
+expect(tomorrowDue == at(2026, 12, 7, 9, 0), "预设 明日 → 明天 09:00(固定时刻)")
+expect(TodoStore.dueStatus(tomorrowDue, now: at(2026, 12, 6, 17, 0), calendar: cal) == .none,
+       "行尾状态:加上当天不显示角标")
+expect(TodoStore.dueStatus(tomorrowDue, now: at(2026, 12, 7, 8, 0), calendar: cal) == .soon(at(2026, 12, 7, 9, 0)),
+       "行尾状态:到期前 2 小时内显示铃铛时间")
+expect(TodoStore.dueStatus(tomorrowDue, now: at(2026, 12, 7, 10, 47), calendar: cal) == .none,
+       "行尾状态:到期当天过了时刻不显示任何角标,更不算逾期(旧规则这里显示「已逾期」)")
+expect(TodoStore.dueStatus(tomorrowDue, now: at(2026, 12, 7, 23, 59), calendar: cal) == .none,
+       "行尾状态:到期当天最后一分钟仍不算逾期")
+expect(TodoStore.dueStatus(tomorrowDue, now: at(2026, 12, 8, 0, 0), calendar: cal) == .overdue,
+       "行尾状态:到期日过完仍未完成 → 已逾期")
+// 晚上 18 点后加的「今日」待办(到期时刻已经过去)不能一加上就逾期
+let eveningDue = TodoStore.dueDate(forPreset: 1, now: at(2026, 12, 7, 21, 0), calendar: cal)!
+expect(TodoStore.dueStatus(eveningDue, now: at(2026, 12, 7, 21, 0), calendar: cal) == .none,
+       "行尾状态:晚上加的「今日」待办一加上不是「已逾期」")
+expect(TodoStore.dueStatus(eveningDue, now: at(2026, 12, 8, 9, 0), calendar: cal) == .overdue,
+       "行尾状态:次日仍未完成 → 已逾期")
+// 其余分支不变
+expect(TodoStore.dueStatus(at(2026, 12, 7, 18, 0), now: at(2026, 12, 7, 17, 0), calendar: cal) == .soon(at(2026, 12, 7, 18, 0)),
+       "行尾状态:1 小时后到期 → 铃铛时间")
+expect(TodoStore.dueStatus(at(2026, 12, 7, 18, 0), now: at(2026, 12, 7, 15, 0), calendar: cal) == .none,
+       "行尾状态:3 小时后到期 → 不显示")
+expect(TodoStore.dueStatus(nil, now: at(2026, 12, 7, 9, 0), calendar: cal) == .none,
+       "行尾状态:长期待办(无到期时间)不显示")
 
 // 用户踩到的原始场景:now+7×24h 生成的任务必须可见
 let legacy = TodoItem(title: "旧算法一周任务", due: Date().addingTimeInterval(7 * 86400))
@@ -103,6 +136,11 @@ notes.notes = [Note(text: " \n"), kept]
 expect(NotesStore().notes.count == 1 && NotesStore().notes[0].text == kept.text, "笔记存储:落盘后可读回,空白笔记重新加载时不保留")
 notes.remove(kept.id)
 expect(notes.notes.allSatisfy(\.isBlank) && NotesStore().notes.isEmpty, "笔记存储:删除后落盘")
+
+// 勾选圈可点区域的实测:只在设了 SIDEDOCK_HITTEST=1 时跑(会建一个从不显示的窗口)
+if ProcessInfo.processInfo.environment["SIDEDOCK_HITTEST"] == "1" {
+    failures += runCheckboxHitTest()
+}
 
 if failures == 0 {
     print("ALL PASS")

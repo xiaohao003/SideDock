@@ -55,6 +55,21 @@ function bucketOf(item, today) {
   return dueBucket(item, today);
 }
 
+/** 到期时间 → 行尾状态(与 macOS 版 TodoStore.dueStatus 同规则):
+ *  'overdue' 已逾期 / 'soon' 2 小时内到期(铃铛 + 时间)/ '' 不显示。
+ *  逾期按「日」判断:到期日早于今天(那一整天过去仍未完成)才算,到期当天过了固定时刻
+ *  不算——否则昨天加的「明日」待办今天 09:00 一过全是「已逾期」,
+ *  晚上 18 点后加的「今日」待办更是一加上就逾期。 */
+function dueStatus(due, now = new Date()) {
+  if (!due) return '';
+  const t = new Date(due).getTime();
+  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  if (t < startOfToday) return 'overdue';
+  // 「临近到期」只对还没到的时间;当天已经过了时刻的不显示任何角标
+  if (t >= now.getTime() && t - now.getTime() < 2 * 3600 * 1000) return 'soon';
+  return '';
+}
+
 function countFor(items, filter, today) {
   return items.filter((it) => bucketOf(it, today) === filter).length;
 }
@@ -170,6 +185,7 @@ module.exports = {
   dueBucket,
   bucketOf,
   countFor,
+  dueStatus,
   generatePassword,
   formatBytes,
   downloadGroupOf,

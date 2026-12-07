@@ -322,7 +322,10 @@ button {
   margin-bottom: 6px;
   padding: 0 10px 0 12px;
 }
+/* 勾选圈:可点区域靠 ::after 向四周各扩 5.5px(17px 圈 → 28×28),不占布局;
+   之前只有 17px,是「鼠标点完成很费劲」的原因之一 */
 .check-circle {
+  position: relative;
   width: 17px;
   height: 17px;
   border-radius: 50%;
@@ -334,7 +337,9 @@ button {
   justify-content: center;
   cursor: pointer;
 }
+.check-circle::after { content: ''; position: absolute; left: 50%; top: 50%; width: 28px; height: 28px; transform: translate(-50%, -50%); }
 .check-circle.done { background: var(--accent); border-color: var(--accent); color: #fff; }
+.todo-row:hover .check-circle:not(.done) { border-color: var(--text2); }
 .todo-title {
   flex: 1;
   font-size: 14px;

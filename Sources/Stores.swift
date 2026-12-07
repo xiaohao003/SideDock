@@ -212,6 +212,26 @@ final class TodoStore: ObservableObject, JSONStore {
         bucket(of: item) == filter
     }
 
+    // MARK: - 行尾状态(渲染证据:逾期红字 / 2 小时内到期的铃铛时间)
+
+    enum DueStatus: Equatable {
+        case overdue          // 已逾期
+        case soon(Date)       // 临近到期:铃铛 + 时间
+        case none             // 不显示角标
+    }
+
+    /// 到期时间 → 行尾状态。逾期按「日」判断:到期日早于今天(那一整天过去仍未完成)才算;
+    /// 到期当天过了固定时刻不算——预设存的是"那天 + 固定时刻"(今日 18:00 / 明日 09:00),
+    /// 按时刻比的话,昨天加的「明日」待办今天 09:00 一过就全是「已逾期」,
+    /// 晚上 18 点后加的「今日」待办更是一加上就逾期。
+    static func dueStatus(_ due: Date?, now: Date = Date(), calendar: Calendar = .current) -> DueStatus {
+        guard let due else { return .none }
+        if due < calendar.startOfDay(for: now) { return .overdue }
+        // 「临近到期」只对还没到的时间;当天已经过了时刻的不显示任何角标
+        if due >= now, due < now.addingTimeInterval(2 * 3600) { return .soon(due) }
+        return .none
+    }
+
     func count(for filter: Int) -> Int {
         items.filter { matches($0, filter: filter) }.count
     }

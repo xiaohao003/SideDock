@@ -236,21 +236,12 @@ struct TodoTab: View {
     @ViewBuilder
     private func todoRow(_ item: TodoItem) -> some View {
         let hovering = state.ui.todoHover[item.id] ?? false
-        HStack(spacing: 10) {
-            Button {
+        // 勾选圈的可点区域比圆圈大一圈(TodoCheckbox.hitInset),行内边距相应收窄,
+        // 圆圈和标题的视觉位置、行高都与放大前一致
+        HStack(spacing: 10 - TodoCheckbox.hitInset) {
+            TodoCheckbox(done: item.done, scale: UIState.uiScale, hovered: hovering, theme: theme) {
                 store.toggle(item.id)
-            } label: {
-                ZStack {
-                    if item.done {
-                        Circle().fill(theme.accent)
-                        AppIcon("check", 9).foregroundStyle(.white)
-                    } else {
-                        Circle().strokeBorder(theme.text3, lineWidth: 1.6)
-                    }
-                }
-                .frame(width: 17 * UIState.uiScale, height: 17 * UIState.uiScale)
             }
-            .buttonStyle(.plain)
 
             Text(item.title)
                 .font(.app(14, weight: .medium))
@@ -265,15 +256,19 @@ struct TodoTab: View {
                 }
                 .buttonStyle(.plain)
             } else if let due = item.due {
-                if due < Date() {
+                switch TodoStore.dueStatus(due) {
+                // 逾期 = 到期日已过完(到期当天过了时刻不算,见 TodoStore.dueStatus)
+                case .overdue:
                     Text("已逾期").font(.app(11, weight: .medium)).foregroundStyle(theme.danger)
-                } else if due < Date().addingTimeInterval(2 * 3600) {
-                    // 渲染证据:只对 2 小时内即将到期的行显示铃铛时间
+                // 渲染证据:只对 2 小时内即将到期的行显示铃铛时间
+                case .soon:
                     HStack(spacing: 2) {
                         AppIcon("bell", 10)
                         Text(due.formatted(date: .omitted, time: .shortened)).font(.app(11))
                     }
                     .foregroundStyle(theme.accent)
+                case .none:
+                    EmptyView()
                 }
             }
 
@@ -287,7 +282,9 @@ struct TodoTab: View {
                 .buttonStyle(.plain)
             }
         }
-        .padding(.horizontal, 12).padding(.vertical, 6)
+        .padding(.leading, 12 - TodoCheckbox.hitInset)
+        .padding(.trailing, 12)
+        .padding(.vertical, 6 - TodoCheckbox.hitInset)
         .background(RoundedRectangle(cornerRadius: 12).fill(theme.card))
         .contentShape(Rectangle())
         .onHover { state.ui.todoHover[item.id] = $0 }
@@ -309,6 +306,40 @@ struct TodoTab: View {
         state.ui.todoDraft = ""
         // 新增后跳到新条目所在分组,保证"添加立刻可见"(否则像没加上一样)
         state.ui.todoFilter = store.bucket(of: item)
+    }
+}
+
+/// 完成勾选圈(渲染证据:未完成 = 细线圆圈,已完成 = 实心 + 对勾)。
+/// 可点区域比圆圈四周各大 hitInset:描边圆圈本身只有那一圈线可点(圆心点不中),
+/// 默认又只有 17pt,是「鼠标点完成很费劲」的根因——现在整个 28×28 的方框都能点。
+/// 行悬停时描边提亮,提示这里可以点。
+struct TodoCheckbox: View {
+    let done: Bool
+    var scale: CGFloat
+    var hovered: Bool = false
+    let theme: ThemeColors
+    let action: () -> Void
+
+    /// 可点区域在圆圈四周各扩出的距离(17pt 圈 → 28×28)
+    static let hitInset: CGFloat = 5.5
+
+    private var hitSide: CGFloat { 17 * scale + Self.hitInset * 2 }
+
+    var body: some View {
+        Button(action: action) {
+            ZStack {
+                if done {
+                    Circle().fill(theme.accent)
+                    AppIcon("check", 9).foregroundStyle(.white)
+                } else {
+                    Circle().strokeBorder(hovered ? theme.text2 : theme.text3, lineWidth: 1.6)
+                }
+            }
+            .frame(width: hitSide, height: hitSide)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(done ? "标记为未完成" : "点击标记完成")
     }
 }
 

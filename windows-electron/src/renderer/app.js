@@ -49,6 +49,15 @@ function bucketOf(item, today) {
 function countFor(items, filter, today) {
   return items.filter((it) => bucketOf(it, today) === filter).length;
 }
+/** 到期时间 → 行尾状态(与 logic.js dueStatus 同规则):逾期按「日」判断,到期当天过了时刻不算 */
+function dueStatus(due, now) {
+  if (!due) return '';
+  const t = new Date(due).getTime();
+  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  if (t < startOfToday) return 'overdue';
+  if (t >= now.getTime() && t - now.getTime() < 2 * 3600 * 1000) return 'soon';
+  return '';
+}
 function visibleClips(entries, query) {
   const q = (query || '').toLowerCase();
   const pinned = entries
@@ -404,10 +413,12 @@ function updateTodo() {
         undo.addEventListener('click', () => api.toggleTodo(item.id).then(updateCurrent));
         meta.appendChild(undo);
       } else if (item.due) {
-        const due = new Date(item.due);
-        if (due < now) {
+        // 逾期 = 到期日已过完(到期当天过了时刻不算,见 dueStatus);soon = 2 小时内到期
+        const status = dueStatus(item.due, now);
+        if (status === 'overdue') {
           meta.appendChild(el('<span class="overdue">已逾期</span>'));
-        } else if (due - now < 2 * 3600 * 1000) {
+        } else if (status === 'soon') {
+          const due = new Date(item.due);
           const p = (n) => String(n).padStart(2, '0');
           meta.appendChild(el(`<span class="soon">${Icon('bell', 11)}${p(due.getHours())}:${p(due.getMinutes())}</span>`));
         }
@@ -1329,15 +1340,8 @@ window.addEventListener('resize', applyUiScale);
 let lastAutoDay = null;
 let lastTodoSig = '';
 function todoVisualSig(today) {
-  const now = Date.now();
-  return today + '|' + S.todos.map((t) => {
-    let due = '-';
-    if (t.due) {
-      const ms = new Date(t.due).getTime();
-      due = ms < now ? 'o' : (ms - now < 2 * 3600 * 1000 ? 's' : 'f');
-    }
-    return `${t.id}:${t.done ? 1 : 0}:${due}`;
-  }).join(',');
+  const now = new Date();
+  return today + '|' + S.todos.map((t) => `${t.id}:${t.done ? 1 : 0}:${dueStatus(t.due, now) || '-'}`).join(',');
 }
 
 function init() {

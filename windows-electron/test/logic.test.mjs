@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import {
-  localDateStr, addDaysISO, dueDateForPreset, bucketOf, countFor,
+  localDateStr, addDaysISO, dueDateForPreset, bucketOf, countFor, dueStatus,
   generatePassword, formatBytes, downloadGroupOf, clampIntoBounds,
   hotkeyDisplay, hotkeyAccelerator, splitNoteText, noteIsBlank,
 } from '../src/logic.js';
@@ -54,6 +54,28 @@ test('五类样本全部可见:无日期进长期,逾期未完成进一周', () 
   const unfinished = store.filter((it) => !it.done).length;
   const bucketed = [1, 2, 3, 5].reduce((acc, f) => acc + countFor(store, f, today), 0);
   assert.equal(bucketed, unfinished, '每个未完成条目恰好落在一个分组,不存在看不见的任务');
+});
+
+test('行尾状态:逾期按日判断——昨天加的「明日」待办今天过了 09:00 不算逾期', () => {
+  const at = (y, m, d, h, min) => new Date(y, m - 1, d, h, min, 0, 0);
+  // 12-06 16:25 加的「明日」待办 → 到期 12-07 09:00
+  const tomorrowDue = dueDateForPreset(2, at(2026, 12, 6, 16, 25));
+  assert.equal(localDateStr(new Date(tomorrowDue)), '2026-12-07', '预设 明日 → 明天 09:00(固定时刻)');
+  assert.equal(new Date(tomorrowDue).getHours(), 9);
+  assert.equal(dueStatus(tomorrowDue, at(2026, 12, 6, 17, 0)), '', '加上当天不显示角标');
+  assert.equal(dueStatus(tomorrowDue, at(2026, 12, 7, 8, 0)), 'soon', '到期前 2 小时内显示铃铛时间');
+  assert.equal(dueStatus(tomorrowDue, at(2026, 12, 7, 10, 47)), '', '到期当天过了时刻不算逾期(旧规则这里显示「已逾期」)');
+  assert.equal(dueStatus(tomorrowDue, at(2026, 12, 7, 23, 59)), '', '到期当天最后一分钟仍不算逾期');
+  assert.equal(dueStatus(tomorrowDue, at(2026, 12, 8, 0, 0)), 'overdue', '到期日过完仍未完成 → 已逾期');
+  // 晚上 18 点后加的「今日」待办(到期时刻已经过去)不能一加上就逾期
+  const eveningDue = dueDateForPreset(1, at(2026, 12, 7, 21, 0));
+  assert.equal(dueStatus(eveningDue, at(2026, 12, 7, 21, 0)), '', '晚上加的「今日」待办一加上不是「已逾期」');
+  assert.equal(dueStatus(eveningDue, at(2026, 12, 8, 9, 0)), 'overdue', '次日仍未完成 → 已逾期');
+  // 其余分支不变
+  const due18 = at(2026, 12, 7, 18, 0).toISOString();
+  assert.equal(dueStatus(due18, at(2026, 12, 7, 17, 0)), 'soon', '1 小时后到期 → 铃铛时间');
+  assert.equal(dueStatus(due18, at(2026, 12, 7, 15, 0)), '', '3 小时后到期 → 不显示');
+  assert.equal(dueStatus(null, at(2026, 12, 7, 9, 0)), '', '长期待办(无到期时间)不显示');
 });
 
 test('旧算法(now+7×24h)生成的 7 天后任务在"一周"视图可见', () => {

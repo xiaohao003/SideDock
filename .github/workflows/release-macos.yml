@@ -25,9 +25,10 @@ jobs:
         run: |
           swiftc Sources/AppState.swift Sources/Stores.swift Sources/Downloads.swift \
             Sources/PasteHelper.swift Sources/MusicController.swift Sources/ShelfBarController.swift \
-            Sources/Panel.swift Sources/Views.swift Sources/IconFont.swift tests/main.swift -o /tmp/todo-test
+            Sources/Panel.swift Sources/Views.swift Sources/IconFont.swift tests/main.swift tests/hittest.swift -o /tmp/todo-test
           mkdir -p /tmp/td
-          SIDEDOCK_PROMOSHOT=1 SIDEDOCK_DATA_DIR=/tmp/td /tmp/todo-test
+          # SIDEDOCK_HITTEST=1:无头用例之后接着实测勾选圈的可点区域(从不显示的窗口)
+          SIDEDOCK_PROMOSHOT=1 SIDEDOCK_DATA_DIR=/tmp/td SIDEDOCK_HITTEST=1 /tmp/todo-test
 
       - name: Zip app
         run: |
