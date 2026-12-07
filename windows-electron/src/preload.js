@@ -14,6 +14,7 @@ contextBridge.exposeInMainWorld('sidedock', {
   addTodo: (title, preset) => ipcRenderer.invoke('store:addTodo', title, preset),
   toggleTodo: (id) => ipcRenderer.invoke('store:toggleTodo', id),
   removeTodo: (id) => ipcRenderer.invoke('store:removeTodo', id),
+  updateTodo: (id, title) => ipcRenderer.invoke('store:updateTodo', id, title),
 
   // 笔记
   addNote: (text) => ipcRenderer.invoke('notes:add', text),

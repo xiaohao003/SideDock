@@ -348,6 +348,30 @@ button {
   white-space: nowrap;
 }
 .todo-title.done { color: var(--text3); text-decoration: line-through; }
+.todo-row:not(.editing) .todo-title:not(.done) { cursor: pointer; }
+/* 标题就地编辑:输入框平时不占位;行带 editing 类时换上来,标题、角标、操作钮让位 */
+.todo-edit-input {
+  display: none;
+  flex: 1;
+  min-width: 0;
+  height: 24px;
+  padding: 0 6px;
+  border-radius: 7px;
+  border: 1px solid color-mix(in srgb, var(--accent) 55%, transparent);
+  background: var(--pill);
+  color: var(--text);
+  font: inherit;
+  font-size: 14px;
+  outline: 0;
+  /* 底和描边向两侧各扩开,但不占布局:文字留在原标题的位置,进出编辑时文字不跳
+     (左边多让 1px 是边框的宽度) */
+  margin: 0 -7px;
+}
+.todo-row.editing .todo-edit-input { display: block; }
+.todo-row.editing .todo-title,
+.todo-row.editing .todo-meta,
+.todo-row.editing .row-edit,
+.todo-row.editing .row-del { display: none; }
 .todo-meta { display: flex; align-items: center; gap: 8px; flex: none; font-size: 11px; }
 .todo-meta .overdue { color: var(--danger); }
 .todo-meta .soon { color: var(--accent); display: inline-flex; align-items: center; gap: 4px; }
@@ -361,6 +385,19 @@ button {
 }
 .row:hover .row-del { display: flex; }
 .row-del:hover { color: var(--text2); }
+/* 待办行的类名是 todo-row(不是 row):悬停时行尾出现「编辑」铅笔和删除 ×(v1.4.4 之前 × 在待办行上一直不显示) */
+.row-edit {
+  color: rgba(156, 163, 175, 0.7);
+  cursor: pointer;
+  display: none;
+  flex: none;
+}
+.todo-row:hover .row-edit,
+.todo-row:hover .row-del { display: flex; }
+.row-edit:hover { color: var(--text2); }
+.row-edit + .row-del,
+.todo-meta + .row-edit,
+.todo-meta + .row-del { margin-left: 6px; }
 
 /* ── 笔记(卡片 + 就地编辑器 + 右键菜单) ── */
 

@@ -152,8 +152,69 @@ expect(NotesStore().notes.count == 1 && NotesStore().notes[0].text == kept.text,
 notes.remove(kept.id)
 expect(notes.notes.allSatisfy(\.isBlank) && NotesStore().notes.isEmpty, "笔记存储:删除后落盘")
 
+// 待办标题就地编辑(v1.4.4 用户"待办内容不能编辑只能删除,未完成的需要可以编辑"):
+// 会话逻辑在 TodoTitleEdit,回车 / 失焦走 commit,Esc 走 cancel;已完成的条目不给改
+do {
+    let todos = TodoStore()
+    todos.items = [TodoItem(title: "第一条", due: d1), TodoItem(title: "第二条"), TodoItem(title: "已完成的那条")]
+    todos.items[2].done = true
+    todos.items[2].doneAt = Date()
+    let ui = UIState()
+
+    // 改标题:去首尾空白;空串 / 没变化 / 找不到条目都不动
+    todos.rename(todos.items[0].id, title: "  改好的标题 \n")
+    expect(todos.items[0].title == "改好的标题" && todos.items[0].due == d1 && !todos.items[0].done,
+           "改标题:写回去掉首尾空白,到期时间和完成状态不变")
+    todos.rename(todos.items[0].id, title: " \n\t")
+    expect(todos.items[0].title == "改好的标题", "改标题:改成空白 → 保持原标题")
+    todos.rename(todos.items[0].id, title: "改好的标题")
+    expect(todos.items[0].title == "改好的标题", "改标题:文字没变化 → 不动")
+    todos.rename(UUID(), title: "无此条目")
+    expect(todos.items.count == 3 && todos.items[0].title == "改好的标题", "改标题:找不到条目不崩、不动别的")
+
+    // 会话(条目取改名之后的)
+    let one = todos.items[0], two = todos.items[1], finished = todos.items[2]
+
+    // 会话
+    expect(ui.todoEditingID == nil && !TodoTitleEdit.isEditing(one, ui: ui), "标题编辑:没在编辑时 isEditing 为假")
+    TodoTitleEdit.commit(ui: ui, store: todos)
+    expect(todos.items[0].title == "改好的标题", "标题编辑:没在编辑时 commit 什么都不做")
+    expect(!TodoTitleEdit.begin(finished, ui: ui, store: todos) && ui.todoEditingID == nil, "标题编辑:已完成的条目不给改")
+    expect(TodoTitleEdit.begin(one, ui: ui, store: todos) && ui.todoEditingID == one.id && ui.todoEditDraft == "改好的标题",
+           "标题编辑:进入后记下是哪条,草稿 = 原标题")
+    expect(TodoTitleEdit.isEditing(one, ui: ui) && !TodoTitleEdit.isEditing(two, ui: ui), "标题编辑:isEditing 只认正在改的那条")
+    ui.todoEditDraft = "打了一半"
+    expect(TodoTitleEdit.begin(one, ui: ui, store: todos) && ui.todoEditDraft == "打了一半", "标题编辑:同一条重复进入不清草稿")
+    expect(TodoTitleEdit.begin(two, ui: ui, store: todos) && todos.items[0].title == "打了一半" && ui.todoEditingID == two.id
+           && ui.todoEditDraft == "第二条", "标题编辑:换一条编辑时,上一条的草稿先写回")
+    ui.todoEditDraft = "  "
+    TodoTitleEdit.commit(ui: ui, store: todos)
+    expect(ui.todoEditingID == nil && todos.items[1].title == "第二条", "标题编辑:草稿改空 → 保持原标题")
+    _ = TodoTitleEdit.begin(one, ui: ui, store: todos)
+    ui.todoEditDraft = "不想要的名字"
+    TodoTitleEdit.cancel(ui: ui)
+    expect(ui.todoEditingID == nil && todos.items[0].title == "打了一半", "标题编辑:Esc 取消丢弃草稿")
+    _ = TodoTitleEdit.begin(one, ui: ui, store: todos)
+    ui.todoEditDraft = " 回车保存 "
+    TodoTitleEdit.commit(ui: ui, store: todos)
+    TodoTitleEdit.commit(ui: ui, store: todos)
+    expect(todos.items[0].title == "回车保存" && ui.todoEditingID == nil, "标题编辑:回车写回;编辑框移除时的第二次 commit 不出事")
+    // 改到一半直接点勾选圈:先存标题再标记完成
+    _ = TodoTitleEdit.begin(two, ui: ui, store: todos)
+    ui.todoEditDraft = "完成前改的名"
+    TodoTitleEdit.commit(ui: ui, store: todos)
+    todos.toggle(two.id)
+    expect(todos.items[1].title == "完成前改的名" && todos.items[1].done, "标题编辑:改到一半点勾选圈 → 新标题 + 已完成")
+    // 条目完成后即使 id 对上也不算在编辑
+    ui.todoEditingID = finished.id
+    expect(!TodoTitleEdit.isEditing(finished, ui: ui), "标题编辑:已完成的条目即使 id 对上也不算编辑态")
+}
+
 // 勾选圈画出来的大小 + 整行与 v1.4.0 逐像素比对:离屏渲染,不建窗口,所以总是跑
 failures += runCheckboxSizeTest()
+
+// 待办页整页渲染(标题就地编辑的三种状态):同样离屏,不建窗口
+failures += runTodoTabRenderTest()
 
 // 勾选圈可点区域的实测:只在设了 SIDEDOCK_HITTEST=1 时跑(会建一个从不显示的窗口)
 if ProcessInfo.processInfo.environment["SIDEDOCK_HITTEST"] == "1" {

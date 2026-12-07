@@ -170,6 +170,14 @@ final class TodoStore: ObservableObject, JSONStore {
         }
     }
 
+    /// 改标题。只动文字,不碰到期时间和完成状态;去掉首尾空白,空串或没变化就不写
+    func rename(_ id: UUID, title: String) {
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, let i = items.firstIndex(where: { $0.id == id }),
+              items[i].title != trimmed else { return }
+        items[i].title = trimmed
+    }
+
     // MARK: - 分组判定(单一事实源:计数、过滤、新增跳转共用同一套规则)
 
     /// 到期预设 → 具体时间(今日=今天 18:00 / 明日=明天 09:00 / 一周=7 天后 09:00 /
@@ -274,6 +282,39 @@ final class TodoStore: ObservableObject, JSONStore {
         // 证据: requestAuthorizationWithOptions:completionHandler:
         UNUserNotificationCenter.current()
             .requestAuthorization(options: [.alert, .sound]) { _, _ in }
+    }
+}
+
+// MARK: - 待办标题就地编辑(会话状态放在 UIState;视图只管调用,这里可以无头测试)
+
+enum TodoTitleEdit {
+    /// 进入编辑:已在改这条 → 不动;另有一条还在改 → 先把它存掉。已完成的条目不给改(返回 false)
+    @discardableResult
+    static func begin(_ item: TodoItem, ui: UIState, store: TodoStore) -> Bool {
+        guard !item.done else { return false }
+        if ui.todoEditingID == item.id { return true }
+        commit(ui: ui, store: store)
+        ui.todoEditDraft = item.title
+        ui.todoEditingID = item.id
+        ui.todoEditFocusedOnce = false
+        return true
+    }
+
+    /// 结束编辑并把草稿写回(改空 / 没变化就不动原标题)。没在编辑时什么都不做,所以可以重入:
+    /// 编辑框被移除时「失焦」回调还会再进来一次
+    static func commit(ui: UIState, store: TodoStore) {
+        guard let id = ui.todoEditingID else { return }
+        ui.todoEditingID = nil
+        store.rename(id, title: ui.todoEditDraft)
+    }
+
+    /// 放弃草稿
+    static func cancel(ui: UIState) {
+        ui.todoEditingID = nil
+    }
+
+    static func isEditing(_ item: TodoItem, ui: UIState) -> Bool {
+        !item.done && ui.todoEditingID == item.id
     }
 }
 

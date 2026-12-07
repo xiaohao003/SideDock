@@ -472,6 +472,7 @@ function registerIpc() {
   });
   ipcMain.handle('store:toggleTodo', (_e, id) => { stores.toggleTodo(todos, id); schedulePush(); });
   ipcMain.handle('store:removeTodo', (_e, id) => { stores.removeTodo(todos, id); schedulePush(); });
+  ipcMain.handle('store:updateTodo', (_e, id, title) => { stores.renameTodo(todos, id, title); schedulePush(); });
 
   ipcMain.handle('notes:add', (_e, text) => {
     const note = stores.addNote(notes, String(text ?? ''));

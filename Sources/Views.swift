@@ -192,6 +192,9 @@ struct TodoTab: View {
             }
         }
         .onAppear { store.requestAuthorization() }
+        // 离开待办页 / 切分组:正在改的那条可能不在了,先把草稿存掉(延后一拍再改状态,避开视图更新期)
+        .onChange(of: state.ui.todoFilter) { _ in DispatchQueue.main.async { commitEdit() } }
+        .onDisappear { DispatchQueue.main.async { commitEdit() } }
     }
 
     private var filtered: [TodoItem] {
@@ -236,50 +239,75 @@ struct TodoTab: View {
     @ViewBuilder
     private func todoRow(_ item: TodoItem) -> some View {
         let hovering = state.ui.todoHover[item.id] ?? false
+        let editing = TodoTitleEdit.isEditing(item, ui: state.ui)
         // 勾选圈的可点区域比圆圈大一圈(TodoCheckbox.hitInset),行内边距相应收窄,
         // 圆圈和标题的视觉位置、行高都与放大前一致
         HStack(spacing: 10 - TodoCheckbox.hitInset) {
             TodoCheckbox(done: item.done, scale: UIState.uiScale, hovered: hovering, theme: theme) {
+                // 正在改这条的标题时点了勾选圈:先把标题存下来,再标记完成
+                commitEdit()
                 store.toggle(item.id)
             }
 
-            Text(item.title)
-                .font(.app(14, weight: .medium))
-                .strikethrough(item.done)
-                .foregroundStyle(item.done ? theme.text3 : theme.text)
+            if editing {
+                // 标题的位置换成输入框:回车 / 失焦保存,Esc 取消
+                TodoTitleField(text: state.uiBind(\.todoEditDraft), focusedOnce: state.uiBind(\.todoEditFocusedOnce),
+                               theme: theme,
+                               onCommit: { commitEdit() }, onCancel: { cancelEdit() })
+            } else if item.done {
+                titleText(item)
+            } else {
+                // 未完成的条目:标题可点,就地改(nonactivating 面板上 onTapGesture 首点会被吞,用 Button)
+                Button { beginEdit(item) } label: {
+                    titleText(item).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("点击编辑")
+            }
 
             Spacer()
 
-            if item.done {
-                Button { store.toggle(item.id) } label: {
-                    Text("标记为未完成").font(.app(10)).foregroundStyle(theme.text3)
-                }
-                .buttonStyle(.plain)
-            } else if let due = item.due {
-                switch TodoStore.dueStatus(due) {
-                // 逾期 = 到期日已过完(到期当天过了时刻不算,见 TodoStore.dueStatus)
-                case .overdue:
-                    Text("已逾期").font(.app(11, weight: .medium)).foregroundStyle(theme.danger)
-                // 渲染证据:只对 2 小时内即将到期的行显示铃铛时间
-                case .soon:
-                    HStack(spacing: 2) {
-                        AppIcon("bell", 10)
-                        Text(due.formatted(date: .omitted, time: .shortened)).font(.app(11))
+            // 编辑时不显示行尾角标和操作钮,输入框可以占满标题这一段
+            if !editing {
+                if item.done {
+                    Button { store.toggle(item.id) } label: {
+                        Text("标记为未完成").font(.app(10)).foregroundStyle(theme.text3)
                     }
-                    .foregroundStyle(theme.accent)
-                case .none:
-                    EmptyView()
+                    .buttonStyle(.plain)
+                } else if let due = item.due {
+                    switch TodoStore.dueStatus(due) {
+                    // 逾期 = 到期日已过完(到期当天过了时刻不算,见 TodoStore.dueStatus)
+                    case .overdue:
+                        Text("已逾期").font(.app(11, weight: .medium)).foregroundStyle(theme.danger)
+                    // 渲染证据:只对 2 小时内即将到期的行显示铃铛时间
+                    case .soon:
+                        HStack(spacing: 2) {
+                            AppIcon("bell", 10)
+                            Text(due.formatted(date: .omitted, time: .shortened)).font(.app(11))
+                        }
+                        .foregroundStyle(theme.accent)
+                    case .none:
+                        EmptyView()
+                    }
                 }
-            }
 
-            // 渲染证据:行上不常显删除按钮,悬停才出现
-            if hovering {
-                Button {
-                    store.items.removeAll { $0.id == item.id }
-                } label: {
-                    AppIcon("x", 9).foregroundStyle(theme.text3.opacity(0.7))
+                // 渲染证据:行上不常显操作按钮,悬停才出现
+                if hovering {
+                    if !item.done {
+                        Button { beginEdit(item) } label: {
+                            AppIcon("pencil", 9).foregroundStyle(theme.text3.opacity(0.7))
+                        }
+                        .buttonStyle(.plain)
+                        .help("编辑")
+                        .accessibilityLabel("编辑")   // 图标按钮没有文字,给读屏和辅助功能客户端一个名字
+                    }
+                    Button {
+                        store.items.removeAll { $0.id == item.id }
+                    } label: {
+                        AppIcon("x", 9).foregroundStyle(theme.text3.opacity(0.7))
+                    }
+                    .buttonStyle(.plain)
                 }
-                .buttonStyle(.plain)
             }
         }
         .padding(.leading, 12 - TodoCheckbox.hitInset)
@@ -289,13 +317,36 @@ struct TodoTab: View {
         .contentShape(Rectangle())
         .onHover { state.ui.todoHover[item.id] = $0 }
         .contextMenu {
+            if !item.done {
+                Button("编辑待办") { beginEdit(item) }
+            }
             Button("删除待办", role: .destructive) {
                 state.ui.deleteRequest = DeleteRequest(kind: "待办", title: item.title) {
+                    cancelEdit()
                     store.items.removeAll { $0.id == item.id }
                 }
             }
         }
     }
+
+    // MARK: 标题就地编辑(会话逻辑在 TodoTitleEdit;这里只把它接到 store / UI 上)
+
+    private func titleText(_ item: TodoItem) -> some View {
+        Text(item.title)
+            .font(.app(14, weight: .medium))
+            .strikethrough(item.done)
+            .foregroundStyle(item.done ? theme.text3 : theme.text)
+    }
+
+    private func beginEdit(_ item: TodoItem) {
+        guard TodoTitleEdit.begin(item, ui: state.ui, store: store) else { return }
+        // 面板不是 key(比如从右键菜单进来的)就让它成为 key:nonactivating 面板当 key 不会激活本 App,
+        // 但输入框要接到键盘输入必须是 key
+        (NSApp.windows.first { $0 is SidebarPanel })?.makeKey()
+    }
+
+    private func commitEdit() { TodoTitleEdit.commit(ui: state.ui, store: store) }
+    private func cancelEdit() { TodoTitleEdit.cancel(ui: state.ui) }
 
     private func add() {
         let text = state.ui.todoDraft.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -345,6 +396,42 @@ struct TodoCheckbox: View {
         }
         .buttonStyle(.plain)
         .help(done ? "标记为未完成" : "点击标记完成")
+    }
+}
+
+/// 待办标题的就地输入框:出现即聚焦;回车保存,Esc 取消,焦点移到别处(比如点了上面的新增输入框)也保存。
+/// 字号、颜色与标题文字一致;垫一层浅底 + 强调色描边表示「正在编辑」。
+struct TodoTitleField: View {
+    @Binding var text: String
+    /// 进编辑态后聚焦过没有。出现那一轮如果没能聚焦(面板不是 key),不能把编辑态关掉;
+    /// 放在 UIState 里是因为这套工具链没有 @State
+    @Binding var focusedOnce: Bool
+    let theme: ThemeColors
+    var onCommit: () -> Void
+    var onCancel: () -> Void
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        TextField("", text: $text)
+            .font(.app(14, weight: .medium))
+            .textFieldStyle(.plain)
+            .foregroundStyle(theme.text)
+            .focused($focused)
+            .onSubmit { onCommit() }
+            .onExitCommand { onCancel() }
+            .onAppear { focused = true }
+            .onChange(of: focused) { isFocused in
+                if isFocused {
+                    focusedOnce = true
+                } else if focusedOnce {
+                    onCommit()
+                }
+            }
+            .padding(.horizontal, 6)
+            .background(RoundedRectangle(cornerRadius: 7).fill(theme.pill))
+            .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(theme.accent.opacity(0.55), lineWidth: 1))
+            // 垫的这层底向两侧各扩 6pt,但不占布局:文字留在原标题的位置,进出编辑时文字不跳
+            .padding(.horizontal, -6)
     }
 }
 

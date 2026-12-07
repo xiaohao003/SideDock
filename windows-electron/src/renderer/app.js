@@ -10,6 +10,8 @@ let music = null;      // SMTC 快照
 const UI = {
   settingsOpen: false,
   todoDraft: '', todoPreset: 1, todoFilter: 1,
+  todoEditingId: null,    // 就地改标题的那条待办(null = 没在改);只有未完成的能给改
+  todoEditDraft: '',      // 输入框里的文字(回车 / 失焦才写回,Esc 丢弃)
   notesEditingId: null,   // 就地编辑中的笔记 id(null = 没在编辑)
   notesCopied: null,      // { id, until } 卡片上的「已复制」反馈
   notesHoverId: null,     // 鼠标悬停的卡片(悬停时按 Ctrl+C 复制全文)
@@ -283,6 +285,8 @@ function buildView() {
   if (!S) return;
   // 离开笔记页 / 进设置:先收起编辑器(整页重建会把它卸掉;空笔记也在这里清掉)
   if (UI.notesEditingId !== null && (UI.settingsOpen || S.settings.tab !== 'Notes')) closeNoteEditor();
+  // 离开待办页 / 进设置:正在改的标题先存下来(草稿在 UI.todoEditDraft 里,不依赖 DOM)
+  if (UI.todoEditingId !== null && (UI.settingsOpen || S.settings.tab !== 'Todo')) commitTodoEdit();
   closeNoteMenu();
   $view.innerHTML = '';
   if (UI.settingsOpen) { buildSettings(); return; }
@@ -392,48 +396,174 @@ function updateTodo() {
     }
   }
   if (todoListBox) {
-    todoListBox.innerHTML = '';
     const rows = S.todos.filter((it) => bucketOf(it, today) === UI.todoFilter);
+    // 正在改的那条不在当前列表里了(切了分组 / 被删 / 已完成):先把草稿存掉
+    if (UI.todoEditingId !== null && !rows.some((it) => it.id === UI.todoEditingId && !it.done)) commitTodoEdit();
+    todoListBox.innerHTML = '';
     if (rows.length === 0) {
       todoListBox.appendChild(el('<div class="empty-hint">暂无待办</div>'));
       return;
     }
-    const now = new Date();
-    for (const item of rows) {
-      const row = el(`<div class="todo-row">
-        <span class="check-circle${item.done ? ' done' : ''}">${item.done ? Icon('check', 11) : ''}</span>
-        <span class="todo-title${item.done ? ' done' : ''}"></span>
-        <span class="todo-meta"></span>
-        <span class="row-del">${Icon('x', 13)}</span>
-      </div>`);
-      row.querySelector('.todo-title').textContent = item.title;
-      const meta = row.querySelector('.todo-meta');
-      if (item.done) {
-        const undo = el('<span class="undo-link">标记为未完成</span>');
-        undo.addEventListener('click', () => api.toggleTodo(item.id).then(updateCurrent));
-        meta.appendChild(undo);
-      } else if (item.due) {
-        // 逾期 = 到期日已过完(到期当天过了时刻不算,见 dueStatus);soon = 2 小时内到期
-        const status = dueStatus(item.due, now);
-        if (status === 'overdue') {
-          meta.appendChild(el('<span class="overdue">已逾期</span>'));
-        } else if (status === 'soon') {
-          const due = new Date(item.due);
-          const p = (n) => String(n).padStart(2, '0');
-          meta.appendChild(el(`<span class="soon">${Icon('bell', 11)}${p(due.getHours())}:${p(due.getMinutes())}</span>`));
-        }
-      }
-      row.querySelector('.check-circle').addEventListener('click', () => api.toggleTodo(item.id).then(updateCurrent));
-      row.querySelector('.row-del').addEventListener('click', (e) => { e.stopPropagation(); api.removeTodo(item.id).then(updateCurrent); });
-      row.addEventListener('contextmenu', async (ev) => { // 右键删除:先弹确认
-        ev.preventDefault();
-        if (await confirmDialog({ title: '删除待办', message: `确定删除「${item.title}」吗?` })) {
-          api.removeTodo(item.id).then(updateCurrent);
-        }
-      });
-      todoListBox.appendChild(row);
+    for (const item of rows) todoListBox.appendChild(todoRow(item));
+  }
+}
+
+/** 列表里的一行。未完成的条目:标题可点,就地改;右键菜单:编辑 / 删除 */
+function todoRow(item) {
+  const editing = UI.todoEditingId === item.id && !item.done;
+  const row = el(`<div class="todo-row${editing ? ' editing' : ''}">
+    <span class="check-circle${item.done ? ' done' : ''}">${item.done ? Icon('check', 11) : ''}</span>
+    <span class="todo-title${item.done ? ' done' : ''}"></span>
+    <input class="todo-edit-input" spellcheck="false" />
+    <span class="todo-meta"></span>
+    ${item.done ? '' : `<span class="row-edit" title="编辑">${Icon('pencil', 13)}</span>`}
+    <span class="row-del">${Icon('x', 13)}</span>
+  </div>`);
+  row.dataset.id = item.id;
+  row.querySelector('.todo-title').textContent = item.title;
+  const meta = row.querySelector('.todo-meta');
+  if (item.done) {
+    const undo = el('<span class="undo-link">标记为未完成</span>');
+    undo.addEventListener('click', () => api.toggleTodo(item.id).then(updateCurrent));
+    meta.appendChild(undo);
+  } else if (item.due) {
+    // 逾期 = 到期日已过完(到期当天过了时刻不算,见 dueStatus);soon = 2 小时内到期
+    // (渲染层这份 dueStatus 的 now 没有默认值,必须传)
+    const status = dueStatus(item.due, new Date());
+    if (status === 'overdue') {
+      meta.appendChild(el('<span class="overdue">已逾期</span>'));
+    } else if (status === 'soon') {
+      const due = new Date(item.due);
+      const p = (n) => String(n).padStart(2, '0');
+      meta.appendChild(el(`<span class="soon">${Icon('bell', 11)}${p(due.getHours())}:${p(due.getMinutes())}</span>`));
     }
   }
+  row.querySelector('.check-circle').addEventListener('click', () => {
+    // 正在改标题时点了勾选圈:先把标题存下来,再标记完成
+    if (UI.todoEditingId !== null) commitTodoEdit();
+    api.toggleTodo(item.id).then(updateCurrent);
+  });
+  row.querySelector('.row-del').addEventListener('click', (e) => { e.stopPropagation(); api.removeTodo(item.id).then(updateCurrent); });
+  if (!item.done) {
+    const title = row.querySelector('.todo-title');
+    title.title = '点击编辑';
+    title.addEventListener('click', () => startTodoEdit(item.id));
+    row.querySelector('.row-edit').addEventListener('click', (e) => { e.stopPropagation(); startTodoEdit(item.id); });
+  }
+  row.addEventListener('contextmenu', (ev) => {
+    if (ev.target.closest('.todo-edit-input')) return;   // 输入框里用系统自带的文字菜单(剪切 / 拷贝 / 粘贴)
+    ev.preventDefault();
+    openTodoMenu(ev, item);
+  });
+  if (editing) mountTodoEdit(row);   // 重建后接着编(比如别的行勾选完成触发了重建)
+  return row;
+}
+
+// MARK: - 待办标题就地编辑(与 macOS 版同一套交互:回车保存,Esc 取消,失焦保存;已完成的条目不给改)
+
+function findTodoRow(id) {
+  if (!todoListBox) return null;
+  return [...todoListBox.children].find((r) => r.dataset && r.dataset.id === id) || null;
+}
+
+function startTodoEdit(id) {
+  const item = S.todos.find((t) => t.id === id);
+  if (!item || item.done) return;
+  const row = findTodoRow(id);
+  if (UI.todoEditingId === id) {                       // 已在改:把焦点放回去,不清草稿
+    if (row) mountTodoEdit(row, false);
+    return;
+  }
+  if (UI.todoEditingId !== null) commitTodoEdit();     // 另一条还在改:先保存
+  UI.todoEditingId = id;
+  UI.todoEditDraft = item.title;
+  if (row) mountTodoEdit(row);
+}
+
+/** 把一行切成编辑态。只动这一行的 class,不重建列表 */
+function mountTodoEdit(row, reset = true) {
+  const input = row.querySelector('.todo-edit-input');
+  row.classList.add('editing');
+  if (reset) input.value = UI.todoEditDraft;
+  input.oninput = () => { UI.todoEditDraft = input.value; };
+  input.onkeydown = (e) => {
+    if (e.isComposing) return;                         // 输入法组字中:回车 / Esc 归输入法
+    if (e.key === 'Enter') { e.preventDefault(); commitTodoEdit(); }
+    else if (e.key === 'Escape') { e.preventDefault(); cancelTodoEdit(); }
+  };
+  input.onblur = () => { if (input.isConnected && UI.todoEditingId === row.dataset.id) commitTodoEdit(); };
+  requestAnimationFrame(() => {
+    if (!input.isConnected || UI.todoEditingId !== row.dataset.id) return;
+    input.focus();
+    input.setSelectionRange(input.value.length, input.value.length);   // 光标放末尾(同笔记编辑器)
+  });
+}
+
+function unmountTodoEdit(row) {
+  row.classList.remove('editing');
+  const input = row.querySelector('.todo-edit-input');
+  input.oninput = input.onkeydown = input.onblur = null;
+}
+
+/** 结束编辑并把草稿写回(改空 / 没变化不写)。
+ *  只把这一行切回普通态,不重建列表:失焦往往是因为用户正点别的东西,重建会把他这一下点击吞掉 */
+function commitTodoEdit() {
+  const id = UI.todoEditingId;
+  if (id === null) return;
+  const text = UI.todoEditDraft.trim();
+  UI.todoEditingId = null;
+  const item = S.todos.find((t) => t.id === id);
+  if (item && text && text !== item.title) {
+    item.title = text;                                 // 本地先改:状态推送 150ms 后才到
+    api.updateTodo(id, text);
+  }
+  const row = findTodoRow(id);
+  if (row) {
+    unmountTodoEdit(row);
+    row.querySelector('.todo-title').textContent = item ? item.title : text;
+  }
+}
+
+/** 放弃草稿,这一行切回普通态 */
+function cancelTodoEdit() {
+  const id = UI.todoEditingId;
+  if (id === null) return;
+  UI.todoEditingId = null;
+  const row = findTodoRow(id);
+  if (row) unmountTodoEdit(row);
+}
+
+async function deleteTodo(item) {
+  if (!(await confirmDialog({ title: '删除待办', message: `确定删除「${item.title}」吗?` }))) return;
+  if (UI.todoEditingId === item.id) cancelTodoEdit();  // 删的正是正在改的这条:草稿不要了
+  api.removeTodo(item.id).then(updateCurrent);
+}
+
+/** 右键菜单:编辑待办(未完成才有)/ 删除待办。与笔记的菜单共用 notesMenu 这个句柄(同一时刻只开一个) */
+function openTodoMenu(ev, item) {
+  closeNoteMenu();
+  const overlay = el(`<div class="ctx-overlay">
+    <div class="ctx-menu">
+      ${item.done ? '' : `<div class="ctx-item" data-a="edit">${Icon('pencil', 13)}<span>编辑待办</span></div>`}
+      ${item.done ? '' : '<div class="ctx-sep"></div>'}
+      <div class="ctx-item danger" data-a="del">${Icon('trash', 13)}<span>删除待办</span></div>
+    </div>
+  </div>`);
+  const menu = overlay.querySelector('.ctx-menu');
+  overlay.addEventListener('mousedown', (e) => { if (e.target === overlay) closeNoteMenu(); });
+  overlay.addEventListener('contextmenu', (e) => e.preventDefault());
+  overlay.querySelectorAll('.ctx-item').forEach((entry) => entry.addEventListener('click', () => {
+    closeNoteMenu();
+    if (entry.dataset.a === 'edit') startTodoEdit(item.id);
+    else deleteTodo(item);
+  }));
+  document.body.appendChild(overlay);
+  // 贴着鼠标显示;靠右 / 靠下放不下就往回收(浮层按 zoom 抵消了缩放,坐标要除回去)
+  const vw = window.innerWidth / currentZoom();
+  const vh = window.innerHeight / currentZoom();
+  menu.style.left = `${Math.max(6, Math.min(ev.clientX / currentZoom(), vw - menu.offsetWidth - 6))}px`;
+  menu.style.top = `${Math.max(6, Math.min(ev.clientY / currentZoom(), vh - menu.offsetHeight - 6))}px`;
+  notesMenu = overlay;
 }
 
 // MARK: - 笔记(点卡片就地展开编辑;悬停 / 右键:复制全文、编辑、删除)

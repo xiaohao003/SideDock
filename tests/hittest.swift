@@ -92,13 +92,17 @@ private func bitmap<V: View>(_ view: V) -> Bitmap? {
     return Bitmap(w: w, h: h, data: data)
 }
 
-/// 两张同尺寸位图里颜色明显不同的像素数(尺寸不同记 -1)
-private func differingPixels(_ a: Bitmap, _ b: Bitmap) -> Int {
+/// 两张同尺寸位图里颜色明显不同的像素数(尺寸不同记 -1)。
+/// rowsAbove:只比开头这么多行(位图第 0 行在最上面;待办页前 250px 是输入卡 + 分组胶囊)
+private func differingPixels(_ a: Bitmap, _ b: Bitmap, rowsAbove: Int? = nil) -> Int {
     guard a.w == b.w, a.h == b.h else { return -1 }
     var count = 0
-    for i in 0..<(a.w * a.h) {
-        let p = i * 4
-        if (0..<4).contains(where: { abs(Int(a.data[p + $0]) - Int(b.data[p + $0])) > 16 }) { count += 1 }
+    let rows = min(rowsAbove ?? a.h, a.h)
+    for y in 0..<rows {
+        for x in 0..<a.w {
+            let p = (y * a.w + x) * 4
+            if (0..<4).contains(where: { abs(Int(a.data[p + $0]) - Int(b.data[p + $0])) > 16 }) { count += 1 }
+        }
     }
     return count
 }
@@ -132,6 +136,71 @@ func runCheckboxSizeTest() -> Int {
         }
 
         expect(NSApp == nil, "视觉尺寸·安全:全程离屏渲染,没有实例化 NSApplication、没有建窗口")
+        return failures - failuresBefore
+    }
+}
+
+// MARK: - 待办页整页渲染(标题就地编辑:悬停 / 编辑态下行高不跳,变的只有该变的那一行)
+
+/// 渲染真实的待办页(演示数据放进程内的共享 store,数据目录由运行方指定为空目录)
+@MainActor
+private func todoTabBitmap() -> Bitmap? {
+    let theme = Theme.colors(dark: true)
+    return bitmap(TodoTab(state: AppState.shared).padding(14).background(theme.bg).frame(width: 444))
+}
+
+func runTodoTabRenderTest() -> Int {
+    // TodoTab 的 onAppear 在非渲染模式会去要通知权限(无 bundle 的测试进程直接崩)
+    guard ProcessInfo.processInfo.environment["SIDEDOCK_PROMOSHOT"] != nil else {
+        print("SKIP  待办页渲染:需要 SIDEDOCK_PROMOSHOT=1")
+        return 0
+    }
+    return MainActor.assumeIsolated {
+        let failuresBefore = failures
+        let app = AppState.shared
+        var settings = app.settings
+        settings.themeMode = .dark
+        settings.themeIsDark = true
+        settings.tab = .todo
+        app.settings = settings   // 渲染模式下 persistSettings 不落盘
+        let today18 = Calendar.current.date(bySettingHour: 18, minute: 0, second: 0, of: Date())!
+        app.todos.items = [TodoItem(title: "第一条待办", due: today18),
+                           TodoItem(title: "第二条待办", due: today18),
+                           TodoItem(title: "已完成的那条", due: today18)]
+        app.todos.items[2].done = true
+        app.todos.items[2].doneAt = Date()
+        app.ui.todoFilter = 1
+        app.ui.todoHover = [:]
+        TodoTitleEdit.cancel(ui: app.ui)
+
+        guard let normal = todoTabBitmap() else {
+            expect(false, "待办页渲染:普通态渲染失败")
+            return failures - failuresBefore
+        }
+        app.ui.todoHover = [app.todos.items[0].id: true]
+        let hover = todoTabBitmap()
+        app.ui.todoHover = [:]
+        _ = TodoTitleEdit.begin(app.todos.items[0], ui: app.ui, store: app.todos)
+        app.ui.todoEditDraft = "正在改的标题"
+        let editing = todoTabBitmap()
+        TodoTitleEdit.cancel(ui: app.ui)
+        guard let hover, let editing else {
+            expect(false, "待办页渲染:悬停态 / 编辑态渲染失败")
+            return failures - failuresBefore
+        }
+
+        // 行高不跳:三种状态整页一样高
+        expect(hover.w == normal.w && hover.h == normal.h, "待办页渲染:悬停态整页尺寸不变(\(hover.w)×\(hover.h) / \(normal.w)×\(normal.h)px)")
+        expect(editing.w == normal.w && editing.h == normal.h, "待办页渲染:编辑态整页尺寸不变、行高不跳(\(editing.h) / \(normal.h)px)")
+        // 变的只有该变的那一行:悬停 = 行尾多出铅笔和 ×;编辑 = 标题区换成输入框。
+        // 上限取一行标题区的面积,超了说明别的行 / 页头也跟着变了
+        let hoverDiff = differingPixels(normal, hover)
+        let editDiff = differingPixels(normal, editing)
+        let oneRowArea = 420 * 29 * 4   // 2x 位图上一行(标题区宽 × 行高)
+        expect(hoverDiff > 0 && hoverDiff < oneRowArea / 8, "待办页渲染:悬停只有行尾的铅笔和 × 变化(\(hoverDiff)px)")
+        expect(editDiff > 0 && editDiff < oneRowArea, "待办页渲染:编辑只有正在改的那一行变化(\(editDiff)px)")
+        expect(differingPixels(hover, normal, rowsAbove: 250) == 0 && differingPixels(editing, normal, rowsAbove: 250) == 0,
+               "待办页渲染:输入卡和分组胶囊在悬停 / 编辑时都不变")
         return failures - failuresBefore
     }
 }

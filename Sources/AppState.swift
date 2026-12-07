@@ -233,6 +233,10 @@ final class UIState: ObservableObject {
     @Published var todoPreset: Int = 1   // 1 今日(默认,渲染证据) 2 明日 3 一周
     @Published var todoFilter: Int = 1   // 0 全部 1 今日 2 明日 3 一周 4 历史(已完成)
     @Published var todoHover: [UUID: Bool] = [:]   // 行悬停态(悬停才显示删除按钮)
+    // 待办标题就地编辑:非 nil = 这条正在改(只有未完成的条目给改);草稿回车 / 失焦才写回,Esc 丢弃
+    @Published var todoEditingID: UUID?
+    @Published var todoEditDraft = ""
+    @Published var todoEditFocusedOnce = false   // 进编辑态后聚焦过没有(没聚焦过时的"失焦"不算数)
     @Published var notesHover: [UUID: Bool] = [:]  // 笔记卡悬停态(同上)
     // 剪贴板(Maccy 式交互状态)
     @Published var clipboardCopiedID: UUID?
