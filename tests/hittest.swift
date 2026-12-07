@@ -1,14 +1,140 @@
-// hittest.swift — 完成勾选圈可点区域的实测(设了 SIDEDOCK_HITTEST=1 时由 main.swift 末尾调用)
-// 背景:未完成状态是描边圆圈,SwiftUI 里描边形状只有那一圈线本身可点、圆心点不中;
-//      17pt 的圈实际只剩约 1/3 的面积可点,是「鼠标点完成很费劲」的根因。
-// 量法:NSHostingView.acceptsFirstMouse(for: event) 会按事件位置在 SwiftUI 内部做命中判定,
-//      点在可交互内容上返回 true —— 用它当探针,另配一个实心圆按钮校准探针有效。
+// hittest.swift — 完成勾选圈的两项实测(由 main.swift 末尾调用)
+// 1) 视觉尺寸(总是跑):离屏渲染成位图后量圆圈画出来的直径,并把整行与 v1.4.0 逐像素比对。
+//    v1.4.1 只量了"哪里能点"没量"画成了多大",把 28×28 的框套在整个容器上,圆圈被撑到 28pt。
+//    ImageRenderer 不建窗口、不实例化 NSApplication,所以不受空闲门禁限制。
+// 2) 可点区域(设了 SIDEDOCK_HITTEST=1 才跑):NSHostingView.acceptsFirstMouse(for: event) 会按事件位置
+//    在 SwiftUI 内部做命中判定,点在可交互内容上返回 true —— 用它当探针,另配一个实心圆按钮校准探针有效。
+//    背景:未完成状态是描边圆圈,SwiftUI 里描边形状只有那一圈线本身可点、圆心点不中;
+//    17pt 的圈实际只剩约 1/3 的面积可点,是「鼠标点完成很费劲」的根因。
 // 安全:激活策略 .prohibited(系统层面不能被激活、拿不到键盘焦点);窗口从不 orderFront;
 //      不投递任何鼠标 / 键盘事件。本机跑之前仍按「会建窗口的测试」对待:
 //      等用户停手 ≥12 秒再开始,运行中一碰键鼠即中止(exit 4)。
 import AppKit
 import IOKit
 import SwiftUI
+
+// MARK: - 视觉尺寸
+
+/// v1.4.0 的待办行原样(git 1f5834f):17pt 圆圈、行内边距 12/6、与标题间距 10
+private struct LegacyTodoRow: View {
+    let done: Bool
+    let scale: CGFloat
+    let theme: ThemeColors
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Button {} label: {
+                ZStack {
+                    if done {
+                        Circle().fill(theme.accent)
+                        AppIcon("check", 9).foregroundStyle(.white)
+                    } else {
+                        Circle().strokeBorder(theme.text3, lineWidth: 1.6)
+                    }
+                }
+                .frame(width: 17 * scale, height: 17 * scale)
+            }
+            .buttonStyle(.plain)
+            Text("待办标题").font(.app(14, weight: .medium)).strikethrough(done)
+                .foregroundStyle(done ? theme.text3 : theme.text)
+            Spacer()
+        }
+        .padding(.horizontal, 12).padding(.vertical, 6)
+        .background(RoundedRectangle(cornerRadius: 12).fill(theme.card))
+    }
+}
+
+/// 现在的行布局(与 todoRow 相同的参数):可点框占位,行内边距与间距相应收窄 hitInset。
+/// 行里写的是 `10 - TodoCheckbox.hitInset` 这类补偿值,前提是勾选框的占位 = 圆圈 + 四周各 hitInset、圆圈居中。
+private struct CurrentTodoRow: View {
+    let done: Bool
+    let scale: CGFloat
+    let theme: ThemeColors
+
+    var body: some View {
+        HStack(spacing: 10 - TodoCheckbox.hitInset) {
+            TodoCheckbox(done: done, scale: scale, theme: theme) {}
+            Text("待办标题").font(.app(14, weight: .medium)).strikethrough(done)
+                .foregroundStyle(done ? theme.text3 : theme.text)
+            Spacer()
+        }
+        .padding(.leading, 12 - TodoCheckbox.hitInset)
+        .padding(.trailing, 12)
+        .padding(.vertical, 6 - TodoCheckbox.hitInset)
+        .background(RoundedRectangle(cornerRadius: 12).fill(theme.card))
+    }
+}
+
+/// 2x 位图的 RGBA 字节
+private struct Bitmap {
+    let w: Int, h: Int, data: [UInt8]
+
+    /// alpha > 128 的像素外接框的边长(pt)
+    var opaqueSide: CGFloat? {
+        var x0 = w, y0 = h, x1 = -1, y1 = -1
+        for y in 0..<h { for x in 0..<w where data[(y * w + x) * 4 + 3] > 128 {
+            x0 = min(x0, x); x1 = max(x1, x); y0 = min(y0, y); y1 = max(y1, y) } }
+        return x1 < 0 ? nil : CGFloat(max(x1 - x0 + 1, y1 - y0 + 1)) / 2
+    }
+}
+
+@MainActor
+private func bitmap<V: View>(_ view: V) -> Bitmap? {
+    let renderer = ImageRenderer(content: view)
+    renderer.scale = 2
+    guard let image = renderer.cgImage else { return nil }
+    let w = image.width, h = image.height
+    var data = [UInt8](repeating: 0, count: w * h * 4)
+    let context = CGContext(data: &data, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+                            space: CGColorSpaceCreateDeviceRGB(),
+                            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+    context.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+    return Bitmap(w: w, h: h, data: data)
+}
+
+/// 两张同尺寸位图里颜色明显不同的像素数(尺寸不同记 -1)
+private func differingPixels(_ a: Bitmap, _ b: Bitmap) -> Int {
+    guard a.w == b.w, a.h == b.h else { return -1 }
+    var count = 0
+    for i in 0..<(a.w * a.h) {
+        let p = i * 4
+        if (0..<4).contains(where: { abs(Int(a.data[p + $0]) - Int(b.data[p + $0])) > 16 }) { count += 1 }
+    }
+    return count
+}
+
+func runCheckboxSizeTest() -> Int {
+    MainActor.assumeIsolated {
+        let failuresBefore = failures
+        let theme = Theme.colors(dark: true)
+
+        // 圆圈本身仍是 17×scale:点击框外扩出来的部分必须是透明的
+        for scale in [CGFloat(1), 1.4, 0.8] {
+            let side = 17 * scale + TodoCheckbox.hitInset * 2
+            for done in [false, true] {
+                let drawn = bitmap(TodoCheckbox(done: done, scale: scale, theme: theme) {}.frame(width: side, height: side))?.opaqueSide
+                expect(drawn.map { abs($0 - 17 * scale) <= 0.5 } ?? false,
+                       "视觉尺寸:\(done ? "已完成" : "未完成")圆圈画出来是 17×\(scale)pt(实测 \(drawn.map { String(format: "%.1f", $0) } ?? "渲染失败")pt;v1.4.1 被撑成了 \(side)pt)")
+            }
+        }
+
+        // 整行外观不变:与 v1.4.0 的行逐像素一致(行高、圆圈与标题的位置都不许动)
+        for scale in [CGFloat(1), 1.4] {
+            for done in [false, true] {
+                let legacy = bitmap(LegacyTodoRow(done: done, scale: scale, theme: theme).frame(width: 240))
+                let current = bitmap(CurrentTodoRow(done: done, scale: scale, theme: theme).frame(width: 240))
+                var diff: Int?
+                if let legacy, let current { diff = differingPixels(legacy, current) }
+                let diffText = diff.map(String.init) ?? "渲染失败"
+                expect(diff == 0,
+                       "行外观:\(done ? "已完成" : "未完成")行与 v1.4.0 逐像素一致(scale \(scale),差异 \(diffText)px,行高 \(current.map { "\($0.h)" } ?? "?")px)")
+            }
+        }
+
+        expect(NSApp == nil, "视觉尺寸·安全:全程离屏渲染,没有实例化 NSApplication、没有建窗口")
+        return failures - failuresBefore
+    }
+}
 
 private func hidIdleSeconds() -> Double {
     let service = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("IOHIDSystem"))

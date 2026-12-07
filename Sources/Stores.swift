@@ -269,6 +269,8 @@ final class TodoStore: ObservableObject, JSONStore {
     }
 
     func requestAuthorization() {
+        // promoshot 渲染模式不弹系统通知权限框(离屏渲染 TodoTab 也会走到 onAppear)
+        guard ProcessInfo.processInfo.environment["SIDEDOCK_PROMOSHOT"] == nil else { return }
         // 证据: requestAuthorizationWithOptions:completionHandler:
         UNUserNotificationCenter.current()
             .requestAuthorization(options: [.alert, .sound]) { _, _ in }

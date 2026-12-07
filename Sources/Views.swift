@@ -311,8 +311,8 @@ struct TodoTab: View {
 
 /// 完成勾选圈(渲染证据:未完成 = 细线圆圈,已完成 = 实心 + 对勾)。
 /// 可点区域比圆圈四周各大 hitInset:描边圆圈本身只有那一圈线可点(圆心点不中),
-/// 默认又只有 17pt,是「鼠标点完成很费劲」的根因——现在整个 28×28 的方框都能点。
-/// 行悬停时描边提亮,提示这里可以点。
+/// 默认又只有 17pt,是「鼠标点完成很费劲」的根因——现在整个 28×28 的方框都能点,
+/// 画出来的圆圈仍是 17pt,外扩的部分是透明的。行悬停时描边提亮,提示这里可以点。
 struct TodoCheckbox: View {
     let done: Bool
     var scale: CGFloat
@@ -323,7 +323,8 @@ struct TodoCheckbox: View {
     /// 可点区域在圆圈四周各扩出的距离(17pt 圈 → 28×28)
     static let hitInset: CGFloat = 5.5
 
-    private var hitSide: CGFloat { 17 * scale + Self.hitInset * 2 }
+    private var circleSide: CGFloat { 17 * scale }
+    private var hitSide: CGFloat { circleSide + Self.hitInset * 2 }
 
     var body: some View {
         Button(action: action) {
@@ -335,6 +336,10 @@ struct TodoCheckbox: View {
                     Circle().strokeBorder(hovered ? theme.text2 : theme.text3, lineWidth: 1.6)
                 }
             }
+            // 先钉死圆圈本身的大小。形状会吃满拿到的提议尺寸:把点击框直接套在 ZStack 上,
+            // 圆圈会跟着撑到 28pt(v1.4.1 就是这样把圆圈画大了,被用户一眼看出来)。
+            .frame(width: circleSide, height: circleSide)
+            // 再套透明的点击框:四周各扩 hitInset,布局占位也以它为准
             .frame(width: hitSide, height: hitSide)
             .contentShape(Rectangle())
         }

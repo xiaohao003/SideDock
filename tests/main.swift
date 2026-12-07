@@ -2,8 +2,22 @@
 // 运行: SIDEDOCK_PROMOSHOT=1 SIDEDOCK_DATA_DIR=<空目录> \
 //   swiftc Sources/{AppState,Stores,Downloads,PasteHelper,MusicController,ShelfBarController,Panel,Views,IconFont}.swift \
 //         tests/main.swift tests/hittest.swift -o /tmp/todo-test && /tmp/todo-test
-// 再加 SIDEDOCK_HITTEST=1 会接着实测勾选圈的可点区域(会建一个从不显示的窗口,见 hittest.swift)。
+// 末尾两项勾选圈实测(见 hittest.swift):画出来的大小 + 整行与 v1.4.0 逐像素比对(离屏渲染,总是跑);
+// 再加 SIDEDOCK_HITTEST=1 会接着实测可点区域(会建一个从不显示的窗口)。
 import Foundation
+
+// 数据必须落在隔离的空目录:用例会增删待办和笔记,没设 SIDEDOCK_DATA_DIR 会直接读写
+// 真实的 ~/Library/Application Support/SideDock;目录不空则上一次跑剩下的条目会让计数用例失败
+func isolatedDataDirOK() -> Bool {
+    guard let dir = ProcessInfo.processInfo.environment["SIDEDOCK_DATA_DIR"], !dir.isEmpty else { return false }
+    var isDirectory: ObjCBool = false
+    guard FileManager.default.fileExists(atPath: dir, isDirectory: &isDirectory) else { return true }   // 还不存在 = 空目录
+    return isDirectory.boolValue && ((try? FileManager.default.contentsOfDirectory(atPath: dir))?.isEmpty ?? false)
+}
+if !isolatedDataDirOK() {
+    print("REFUSE  请把 SIDEDOCK_DATA_DIR 指向一个不存在的或空的目录(测试会增删数据,不能指向已有数据的目录)")
+    exit(2)
+}
 
 var failures = 0
 func expect(_ cond: Bool, _ name: String) {
@@ -136,6 +150,9 @@ notes.notes = [Note(text: " \n"), kept]
 expect(NotesStore().notes.count == 1 && NotesStore().notes[0].text == kept.text, "笔记存储:落盘后可读回,空白笔记重新加载时不保留")
 notes.remove(kept.id)
 expect(notes.notes.allSatisfy(\.isBlank) && NotesStore().notes.isEmpty, "笔记存储:删除后落盘")
+
+// 勾选圈画出来的大小 + 整行与 v1.4.0 逐像素比对:离屏渲染,不建窗口,所以总是跑
+failures += runCheckboxSizeTest()
 
 // 勾选圈可点区域的实测:只在设了 SIDEDOCK_HITTEST=1 时跑(会建一个从不显示的窗口)
 if ProcessInfo.processInfo.environment["SIDEDOCK_HITTEST"] == "1" {
