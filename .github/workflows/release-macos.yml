@@ -30,6 +30,21 @@ jobs:
           # SIDEDOCK_HITTEST=1:无头用例之后接着实测勾选圈的可点区域(从不显示的窗口)
           SIDEDOCK_PROMOSHOT=1 SIDEDOCK_DATA_DIR=/tmp/td SIDEDOCK_HITTEST=1 /tmp/todo-test
 
+      - name: Keyboard E2E (todo title editing, real panel)
+        # 真实的 App 委托 + 面板,走真实事件循环:面板成为 key 之后输入框自动聚焦、按键到达、回车 / Esc / 失焦。
+        # 构建机上没有人在用,面板可以放心取键盘焦点(本机运行要等用户空闲,见 tests/e2e/main.swift)
+        run: |
+          mkdir -p /tmp/e2e-out
+          SIDEDOCK_E2E_DIR=/tmp/e2e-out tests/e2e.sh
+
+      - name: Upload E2E screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: sidedock-e2e-screenshots
+          path: /tmp/e2e-out
+          if-no-files-found: ignore
+
       - name: Zip app
         run: |
           cd build
